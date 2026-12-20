@@ -1,0 +1,868 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Crown,
+  FileDiff,
+  GitMerge,
+  Loader2,
+  Search,
+  Sparkles,
+  Swords,
+  XCircle
+} from 'lucide-react';
+import type {
+  AgentRecord,
+  AgentStreamEvent,
+  AgentUpdatePatch,
+  AppSettings,
+  AppUpdateStatus,
+  ApprovalMode,
+  AutomationRecord,
+  ConversationRecord,
+  IsolationMode,
+  MessageRecord,
+  OrchestrationMode,
+  ProjectRecord,
+  TaskRecord
+} from '@x-code/shared';
+import { AgentsView } from './components/AgentsView';
+import { AutomationsView } from './components/AutomationsView';
+import { Composer } from './components/Composer';
+import { InspectorDrawer } from './components/InspectorDrawer';
+import { SettingsView } from './components/SettingsView';
+import { Sidebar, type ActiveNavView } from './components/Sidebar';
+import { TitleBar } from './components/TitleBar';
+
+export const App: React.FC = () => {
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [navHistory, setNavHistory] = useState<ActiveNavView[]>(['chat']);
+  const [navIndex, setNavIndex] = useState(0);
+  const activeView = navHistory[navIndex] ?? 'chat';
+
+  const [username, setUsername] = useState('User');
+  const [version, setVersion] = useState('2.0.0');
+  const [bwrapAvailable, setBwrapAvailable] = useState(false);
+  const [isPackaged, setIsPackaged] = useState(false);
+
+  const [agents, setAgents] = useState<AgentRecord[]>([]);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<ConversationRecord[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<MessageRecord[]>([]);
+  const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [automations, setAutomations] = useState<AutomationRecord[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+
+  const [mode, setMode] = useState<OrchestrationMode>('conductor');
+  const [chiefAgentId, setChiefAgentId] = useState('antigravity');
+  const [chiefModel, setChiefModel] = useState('auto');
+  const [isolationMode, setIsolationMode] = useState<IsolationMode>('worktree');
+  const [approvalMode, setApprovalMode] = useState<ApprovalMode>('safe');
+
+  const [streamingByTask, setStreamingByTask] = useState<Record<string, string>>({});
+  const [installLogs, setInstallLogs] = useState<string[]>([]);
+  const [liveEvents, setLiveEvents] = useState<Array<{ timestamp: string; label: string; detail: string }>>([]);
+  const [isSending, setIsSending] = useState(false);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const chatEndRef = useRef<HTMLDivElement>(null);
+
+  const navigateTo = useCallback(
+    (view: ActiveNavView) => {
+      if (view === activeView) return;
+      setNavHistory((prev) => [...prev.slice(0, navIndex + 1), view]);
+      setNavIndex((idx) => idx + 1);
+    },
+    [activeView, navIndex]
+  );
+
+  // Initial bootstrap
+  useEffect(() => {
+    const boot = async () => {
+      const [sys, agentList, projList, sett, upd, autoList] = await Promise.all([
+        window.xcodeApi.getSystemInfo(),
+        window.xcodeApi.listAgents(),
+        window.xcodeApi.listProjects(),
+        window.xcodeApi.getSettings(),
+        window.xcodeApi.getUpdateStatus(),
+        window.xcodeApi.listAutomations()
+      ]);
+
+      setUsername(sys.username);
+      setVersion(sys.version);
+      setBwrapAvailable(sys.bwrapAvailable);
+      setIsPackaged(sys.isPackaged);
+      setAgents(agentList);
+      setProjects(projList);
+      setSettings(sett);
+      setUpdateStatus(upd);
+      setAutomations(autoList);
+      setIsolationMode(sett.defaultIsolation);
+      setApprovalMode(sett.defaultApproval);
+
+      const firstEnabled = agentList.find((a) => a.enabled && a.status === 'installed');
+      if (firstEnabled) {
+        setChiefAgentId(firstEnabled.id);
+        setChiefModel(firstEnabled.selectedModel);
+      }
+
+      if (projList[0]) {
+        setActiveProjectId(projList[0].id);
+        const convs = await window.xcodeApi.listConversations(projList[0].id);
+        setConversations(convs);
+      }
+    };
+    void boot();
+  }, []);
+
+  // Load conversations when project changes
+  useEffect(() => {
+    if (!activeProjectId) return;
+    void window.xcodeApi.listConversations(activeProjectId).then((convs) => {
+      setConversations(convs);
+    });
+  }, [activeProjectId]);
+
+  // Load messages & tasks when conversation changes
+  useEffect(() => {
+    if (!activeConversationId) {
+      setMessages([]);
+      setTasks([]);
+      return;
+    }
+    void Promise.all([
+      window.xcodeApi.listMessages(activeConversationId),
+      window.xcodeApi.listTasks({ conversationId: activeConversationId })
+    ]).then(([msgs, tks]) => {
+      setMessages(msgs);
+      setTasks(tks);
+    });
+  }, [activeConversationId]);
+
+  // Real-time stream subscription
+  useEffect(() => {
+    const unsub = window.xcodeApi.onEvent((evt: AgentStreamEvent) => {
+      if (evt.type === 'agents_updated' && Array.isArray(evt.payload)) {
+        setAgents(evt.payload as AgentRecord[]);
+      } else if (evt.type === 'app_update' && evt.payload) {
+        setUpdateStatus(evt.payload as AppUpdateStatus);
+      } else if (evt.type === 'install_log' && evt.text) {
+        setInstallLogs((prev) => [...prev.slice(-250), evt.text!]);
+      } else if (evt.type === 'chunk' && evt.taskId && evt.text) {
+        setStreamingByTask((prev) => ({
+          ...prev,
+          [evt.taskId!]: (prev[evt.taskId!] ?? '') + evt.text!
+        }));
+      } else if (evt.type === 'tool_call' || evt.type === 'status') {
+        setLiveEvents((prev) => [
+          {
+            timestamp: evt.timestamp,
+            label: `${evt.agentId ?? 'system'} · ${evt.type === 'tool_call' ? evt.toolName ?? 'tool' : 'status'}`,
+            detail: evt.text ?? ''
+          },
+          ...prev.slice(0, 120)
+        ]);
+      } else if (evt.type === 'task_updated' && evt.payload) {
+        const updated = evt.payload as TaskRecord;
+        setTasks((prev) => {
+          const exists = prev.some((t) => t.id === updated.id);
+          return exists ? prev.map((t) => (t.id === updated.id ? updated : t)) : [updated, ...prev];
+        });
+        if (updated.status !== 'running') {
+          setStreamingByTask((prev) => {
+            const copy = { ...prev };
+            delete copy[updated.id];
+            return copy;
+          });
+        }
+        if (updated.status === 'awaiting_approval') {
+          setSelectedTaskId(updated.id);
+          setInspectorOpen(true);
+        }
+      } else if (evt.type === 'message_added' && evt.payload) {
+        const msg = evt.payload as MessageRecord;
+        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Keyboard shortcut Ctrl+K
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        setSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, streamingByTask]);
+
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === activeProjectId) ?? null,
+    [projects, activeProjectId]
+  );
+
+  const runningTasks = useMemo(() => tasks.filter((t) => t.status === 'running'), [tasks]);
+  const isBusy = isSending || runningTasks.length > 0;
+  const enabledAgents = useMemo(
+    () => agents.filter((a) => a.enabled && a.status === 'installed'),
+    [agents]
+  );
+
+  const handlePickProject = async () => {
+    const added = await window.xcodeApi.pickAndAddProject();
+    if (!added) return;
+    const list = await window.xcodeApi.listProjects();
+    setProjects(list);
+    setActiveProjectId(added.id);
+    setActiveConversationId(null);
+  };
+
+  const handleNewConversation = () => {
+    setActiveConversationId(null);
+    setMessages([]);
+    setTasks([]);
+    navigateTo('chat');
+  };
+
+  const handleSendPrompt = async (prompt: string, batchLines?: string[]) => {
+    let projId = activeProjectId;
+    if (!projId) {
+      const added = await window.xcodeApi.pickAndAddProject();
+      if (!added) return;
+      const list = await window.xcodeApi.listProjects();
+      setProjects(list);
+      projId = added.id;
+      setActiveProjectId(projId);
+    }
+
+    let convId = activeConversationId;
+    if (!convId) {
+      const conv = await window.xcodeApi.createConversation({
+        projectId: projId,
+        title: prompt.slice(0, 64),
+        mode,
+        chiefAgentId,
+        chiefModel,
+        isolationMode,
+        approvalMode
+      });
+      convId = conv.id;
+      setActiveConversationId(conv.id);
+      const convs = await window.xcodeApi.listConversations(projId);
+      setConversations(convs);
+    }
+
+    setIsSending(true);
+    try {
+      await window.xcodeApi.sendPrompt({
+        conversationId: convId,
+        prompt,
+        mode,
+        chiefAgentId,
+        chiefModel,
+        isolationMode,
+        approvalMode,
+        batchTasks: batchLines
+      });
+      const [convs, msgs, tks] = await Promise.all([
+        window.xcodeApi.listConversations(projId),
+        window.xcodeApi.listMessages(convId),
+        window.xcodeApi.listTasks({ conversationId: convId })
+      ]);
+      setConversations(convs);
+      setMessages(msgs);
+      setTasks(tks);
+    } catch (err) {
+      setLiveEvents((prev) => [
+        {
+          timestamp: new Date().toISOString(),
+          label: 'error',
+          detail: err instanceof Error ? err.message : String(err)
+        },
+        ...prev
+      ]);
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const handleStopAll = async () => {
+    for (const t of runningTasks) {
+      await window.xcodeApi.cancelTask(t.id);
+    }
+    setIsSending(false);
+  };
+
+  const handleToggleAgent = async (agentId: string, enabled: boolean) => {
+    const updated = await window.xcodeApi.toggleAgent(agentId, enabled);
+    setAgents(updated);
+  };
+
+  // Group Arena/Broadcast tasks by batchId for side-by-side comparison cards
+  const arenaBatches = useMemo(() => {
+    const map = new Map<string, TaskRecord[]>();
+    for (const t of tasks) {
+      if ((t.kind === 'arena' || t.kind === 'broadcast') && t.batchId) {
+        const arr = map.get(t.batchId) ?? [];
+        arr.push(t);
+        map.set(t.batchId, arr);
+      }
+    }
+    return Array.from(map.entries()).filter(([, list]) => list.length > 1);
+  }, [tasks]);
+
+  const greetingName = username.charAt(0).toUpperCase() + username.slice(1);
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-[#0d0d0f] text-[#e4e4e7] overflow-hidden">
+      <TitleBar
+        sidebarOpen={sidebarOpen}
+        inspectorOpen={inspectorOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleInspector={() => setInspectorOpen((v) => !v)}
+        onOpenSearch={() => setSearchOpen(true)}
+        onBack={() => setNavIndex((i) => Math.max(0, i - 1))}
+        onForward={() => setNavIndex((i) => Math.min(navHistory.length - 1, i + 1))}
+        canBack={navIndex > 0}
+        canForward={navIndex < navHistory.length - 1}
+        updateStatus={updateStatus}
+        onOpenUpdates={() => navigateTo('settings')}
+      />
+
+      <div className="flex-1 flex overflow-hidden">
+        {sidebarOpen && (
+          <Sidebar
+            activeView={activeView}
+            onSelectView={navigateTo}
+            projects={projects}
+            activeProjectId={activeProjectId}
+            onSelectProject={(id) => {
+              setActiveProjectId(id);
+              setActiveConversationId(null);
+              navigateTo('chat');
+            }}
+            onAddProject={() => void handlePickProject()}
+            conversations={conversations}
+            activeConversationId={activeConversationId}
+            onSelectConversation={(id) => {
+              setActiveConversationId(id);
+              navigateTo('chat');
+            }}
+            onNewConversation={handleNewConversation}
+            onDeleteConversation={async (id) => {
+              await window.xcodeApi.deleteConversation(id);
+              if (activeConversationId === id) setActiveConversationId(null);
+              if (activeProjectId) {
+                setConversations(await window.xcodeApi.listConversations(activeProjectId));
+              }
+            }}
+            agents={agents}
+            version={version}
+          />
+        )}
+
+        {/* Main Workspace Canvas */}
+        <main className="flex-1 flex flex-col overflow-hidden relative bg-[#0d0d0f]">
+          {activeView === 'agents' && (
+            <AgentsView
+              agents={agents}
+              installLogs={installLogs}
+              onRefresh={async () => {
+                setAgents(await window.xcodeApi.refreshAgents());
+              }}
+              onCheckUpdates={async () => {
+                setAgents(await window.xcodeApi.checkAgentUpdates());
+              }}
+              onToggle={handleToggleAgent}
+              onConfig={async (id: string, patch: AgentUpdatePatch) => {
+                setAgents(await window.xcodeApi.updateAgentConfig(id, patch));
+              }}
+              onInstall={async (id, target) => {
+                await window.xcodeApi.installAgent(id, target);
+                setAgents(await window.xcodeApi.listAgents());
+              }}
+              onUpdateAgent={async (id) => {
+                await window.xcodeApi.updateAgent(id);
+                setAgents(await window.xcodeApi.listAgents());
+              }}
+              onClearLogs={() => setInstallLogs([])}
+            />
+          )}
+
+          {activeView === 'automations' && (
+            <AutomationsView
+              automations={automations}
+              projects={projects}
+              activeProjectId={activeProjectId}
+              agents={agents}
+              onSave={async (auto) => {
+                await window.xcodeApi.saveAutomation(auto);
+                setAutomations(await window.xcodeApi.listAutomations());
+              }}
+              onDelete={async (id) => {
+                await window.xcodeApi.deleteAutomation(id);
+                setAutomations(await window.xcodeApi.listAutomations());
+              }}
+              onRunNow={async (id) => {
+                const res = await window.xcodeApi.runAutomationNow(id);
+                setAutomations(await window.xcodeApi.listAutomations());
+                setActiveConversationId(res.conversation.id);
+                if (activeProjectId) {
+                  setConversations(await window.xcodeApi.listConversations(activeProjectId));
+                }
+                navigateTo('chat');
+              }}
+            />
+          )}
+
+          {activeView === 'settings' && settings && (
+            <SettingsView
+              settings={settings}
+              onSaveSettings={async (patch) => {
+                setSettings(await window.xcodeApi.saveSettings(patch));
+              }}
+              updateStatus={updateStatus}
+              onCheckUpdate={async () => {
+                setUpdateStatus(await window.xcodeApi.checkAppUpdates());
+              }}
+              onDownloadUpdate={async () => {
+                setUpdateStatus(await window.xcodeApi.downloadAppUpdate());
+              }}
+              onInstallUpdate={async () => {
+                await window.xcodeApi.installAppUpdate();
+              }}
+              bwrapAvailable={bwrapAvailable}
+              isPackaged={isPackaged}
+            />
+          )}
+
+          {activeView === 'chat' && (
+            <div className="flex-1 flex flex-col overflow-hidden ambient-hero-glow">
+              {/* Empty Welcome Screen — matching uploaded reference screenshot */}
+              {messages.length === 0 && runningTasks.length === 0 ? (
+                <div className="flex-1 flex flex-col items-center justify-center px-6 pb-8 select-none">
+                  <div className="mb-5 opacity-45">
+                    <svg viewBox="0 0 64 64" className="w-16 h-16 text-zinc-400" fill="none">
+                      <path
+                        d="M14 52L28.5 14.5C29.8 11.2 34.2 11.2 35.5 14.5L50 52H41.5L32 25.5L22.5 52H14Z"
+                        fill="url(#xcodeGrad)"
+                      />
+                      <defs>
+                        <linearGradient id="xcodeGrad" x1="32" y1="10" x2="32" y2="54" gradientUnits="userSpaceOnUse">
+                          <stop stopColor="#a1a1aa" />
+                          <stop offset="1" stopColor="#27272a" />
+                        </linearGradient>
+                      </defs>
+                    </svg>
+                  </div>
+
+                  <h1 className="text-[22px] font-medium text-zinc-200 tracking-tight text-center">
+                    Good to see you, {greetingName}. What&apos;s next?
+                  </h1>
+
+                  {/* Subtle Live Orchestra Roster Summary */}
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2 max-w-xl">
+                    {enabledAgents.map((a) => {
+                      const isChief = a.id === chiefAgentId;
+                      return (
+                        <button
+                          key={a.id}
+                          onClick={() => {
+                            setChiefAgentId(a.id);
+                            setChiefModel(a.selectedModel);
+                          }}
+                          title={isChief ? 'Aktif Orkestra Şefi' : 'Şef olarak seç'}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] border transition-colors ${
+                            isChief
+                              ? 'bg-white/[0.08] border-white/[0.16] text-white'
+                              : 'bg-white/[0.03] border-white/[0.06] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          {isChief ? (
+                            <Crown className="w-3 h-3 text-amber-400" />
+                          ) : (
+                            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: a.accentColor }} />
+                          )}
+                          <span>{a.name}</span>
+                          <span className="text-[10px] font-mono uppercase text-zinc-500">
+                            {a.preferredProtocol}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {enabledAgents.length === 0 && (
+                      <button
+                        onClick={() => navigateTo('agents')}
+                        className="text-[12px] text-[#60a5fa] hover:underline"
+                      >
+                        Agents & Plugins ekranından AI ajanlarını etkinleştir veya indir →
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                /* Active Multi-Agent Conversation Stream */
+                <div className="flex-1 overflow-y-auto px-6 py-5">
+                  <div className="max-w-[780px] mx-auto space-y-4">
+                    {/* Live Orchestra Status Strip */}
+                    {runningTasks.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-[#151519] border border-[#258cf4]/30">
+                        <Loader2 className="w-4 h-4 text-[#258cf4] animate-spin shrink-0" />
+                        <span className="text-[12px] text-zinc-200 font-medium">
+                          Orkestra çalışıyor ({runningTasks.length} aktif ajan):
+                        </span>
+                        {runningTasks.map((t) => (
+                          <button
+                            key={t.id}
+                            onClick={() => {
+                              setSelectedTaskId(t.id);
+                              setInspectorOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.06] text-[11.5px] text-zinc-200 hover:bg-white/[0.12]"
+                          >
+                            <span>{t.agentName}</span>
+                            <span className="text-[10px] font-mono uppercase text-sky-300">{t.protocol}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Messages */}
+                    {messages.map((msg) => {
+                      if (msg.senderRole === 'user') {
+                        return (
+                          <div key={msg.id} className="flex justify-end">
+                            <div className="max-w-[82%] rounded-2xl bg-[#1e1e24] border border-white/[0.08] px-4 py-2.5 text-[13.5px] text-zinc-100 whitespace-pre-wrap leading-relaxed">
+                              {msg.content}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      if (msg.senderRole === 'system') {
+                        return (
+                          <div key={msg.id} className="flex justify-center">
+                            <div className="px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.06] text-[11.5px] text-zinc-400">
+                              {msg.content}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const meta = msg.metaJson
+                        ? (JSON.parse(msg.metaJson) as {
+                            taskId?: string;
+                            filesChanged?: string[];
+                            status?: string;
+                          })
+                        : null;
+                      const linkedTask = meta?.taskId ? tasks.find((t) => t.id === meta.taskId) : undefined;
+
+                      return (
+                        <div
+                          key={msg.id}
+                          className="rounded-2xl bg-[#141418] border border-white/[0.06] p-4 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-[12px]">
+                              {msg.senderRole === 'chief' ? (
+                                <Crown className="w-3.5 h-3.5 text-amber-400" />
+                              ) : (
+                                <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                              )}
+                              <span className="font-semibold text-white">{msg.agentName ?? 'AI'}</span>
+                              {msg.protocol && (
+                                <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400">
+                                  {msg.protocol}
+                                </span>
+                              )}
+                              {linkedTask && (
+                                <span className="text-[11px] text-zinc-500">{linkedTask.status}</span>
+                              )}
+                            </div>
+
+                            {linkedTask && linkedTask.diff && (
+                              <button
+                                onClick={() => {
+                                  setSelectedTaskId(linkedTask.id);
+                                  setInspectorOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.11] text-[11.5px] text-sky-300"
+                              >
+                                <FileDiff className="w-3 h-3" />
+                                <span>Diff ({linkedTask.filesChanged.length})</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="text-[13.5px] text-zinc-200 whitespace-pre-wrap leading-relaxed break-words">
+                            {msg.content}
+                          </div>
+
+                          {linkedTask && linkedTask.status === 'awaiting_approval' && (
+                            <div className="pt-2 border-t border-white/[0.05] flex items-center gap-2">
+                              <button
+                                onClick={async () => {
+                                  await window.xcodeApi.approveTask(linkedTask.id);
+                                  if (activeConversationId) {
+                                    setTasks(await window.xcodeApi.listTasks({ conversationId: activeConversationId }));
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-[12px] font-medium"
+                              >
+                                <GitMerge className="w-3.5 h-3.5" />
+                                <span>Yamayı Uygula</span>
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setSelectedTaskId(linkedTask.id);
+                                  setInspectorOpen(true);
+                                }}
+                                className="px-3 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 text-[12px]"
+                              >
+                                İncele
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* Paralel Arena / Toplu Görev Side-by-Side Comparison */}
+                    {arenaBatches.map(([batchId, batchTasks]) => (
+                      <div
+                        key={batchId}
+                        className="rounded-2xl bg-[#131317] border border-purple-500/25 p-4 space-y-3"
+                      >
+                        <div className="flex items-center gap-2 text-[12.5px] font-semibold text-purple-200">
+                          <Swords className="w-4 h-4 text-purple-400" />
+                          <span>Paralel Karşılaştırma ({batchTasks.length} Ajan)</span>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {batchTasks.map((t) => (
+                            <div
+                              key={t.id}
+                              className="rounded-xl bg-[#19191f] border border-white/[0.07] p-3 flex flex-col justify-between gap-2"
+                            >
+                              <div>
+                                <div className="flex items-center justify-between text-[12px]">
+                                  <span className="font-semibold text-white">{t.agentName}</span>
+                                  <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400">
+                                    {t.status === 'merged' || t.status === 'completed' ? (
+                                      <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                                    ) : t.status === 'failed' ? (
+                                      <XCircle className="w-3 h-3 text-red-400" />
+                                    ) : (
+                                      <Loader2 className="w-3 h-3 animate-spin text-sky-400" />
+                                    )}
+                                    {t.status}
+                                  </span>
+                                </div>
+                                <p className="text-[12px] text-zinc-300 mt-1.5 line-clamp-5 whitespace-pre-wrap">
+                                  {t.outputText || t.error || '...'}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center justify-between pt-2 border-t border-white/[0.06]">
+                                <span className="text-[11px] text-zinc-500">
+                                  {t.filesChanged.length} dosya · Risk: {t.riskLevel}
+                                </span>
+                                <div className="flex gap-1.5">
+                                  <button
+                                    onClick={() => {
+                                      setSelectedTaskId(t.id);
+                                      setInspectorOpen(true);
+                                    }}
+                                    className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-zinc-200"
+                                  >
+                                    Diff
+                                  </button>
+                                  {t.status === 'awaiting_approval' && (
+                                    <button
+                                      onClick={async () => {
+                                        await window.xcodeApi.approveTask(t.id);
+                                        if (activeConversationId) {
+                                          setTasks(
+                                            await window.xcodeApi.listTasks({ conversationId: activeConversationId })
+                                          );
+                                        }
+                                      }}
+                                      className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-[11px] text-white font-medium"
+                                    >
+                                      Kazananı Uygula
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+
+                    {/* Live Streaming Chunks */}
+                    {Object.entries(streamingByTask).map(([taskId, chunk]) => {
+                      const tk = tasks.find((t) => t.id === taskId);
+                      return (
+                        <div
+                          key={taskId}
+                          className="rounded-2xl bg-[#141418] border border-[#258cf4]/30 p-4 space-y-2"
+                        >
+                          <div className="flex items-center gap-2 text-[12px] text-sky-300">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span className="font-medium">{tk?.agentName ?? 'Ajan'} yazıyor...</span>
+                          </div>
+                          <div className="text-[13px] text-zinc-200 whitespace-pre-wrap leading-relaxed">
+                            {chunk}
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    <div ref={chatEndRef} />
+                  </div>
+                </div>
+              )}
+
+              {/* Bottom Floating Composer */}
+              <Composer
+                projects={projects}
+                activeProject={activeProject}
+                onSelectProject={(id) => {
+                  setActiveProjectId(id);
+                  setActiveConversationId(null);
+                }}
+                onPickProject={() => void handlePickProject()}
+                agents={agents}
+                onToggleAgent={(id, en) => void handleToggleAgent(id, en)}
+                chiefAgentId={chiefAgentId}
+                chiefModel={chiefModel}
+                onSelectChief={(id, model) => {
+                  setChiefAgentId(id);
+                  setChiefModel(model);
+                }}
+                mode={mode}
+                onSelectMode={setMode}
+                isolationMode={isolationMode}
+                onSelectIsolation={setIsolationMode}
+                approvalMode={approvalMode}
+                onSelectApproval={setApprovalMode}
+                bwrapAvailable={bwrapAvailable}
+                isBusy={isBusy}
+                onSend={(p, batch) => void handleSendPrompt(p, batch)}
+                onStop={() => void handleStopAll()}
+              />
+            </div>
+          )}
+        </main>
+
+        {/* Collapsible Right Diff / Live Inspector Drawer */}
+        {inspectorOpen && (
+          <InspectorDrawer
+            tasks={tasks}
+            selectedTaskId={selectedTaskId}
+            onSelectTask={setSelectedTaskId}
+            agents={agents}
+            liveEvents={liveEvents}
+            onApprove={async (taskId) => {
+              await window.xcodeApi.approveTask(taskId);
+              if (activeConversationId) {
+                setTasks(await window.xcodeApi.listTasks({ conversationId: activeConversationId }));
+              }
+            }}
+            onReject={async (taskId) => {
+              await window.xcodeApi.rejectTask(taskId);
+              if (activeConversationId) {
+                setTasks(await window.xcodeApi.listTasks({ conversationId: activeConversationId }));
+              }
+            }}
+            onReview={async (taskId, revId) => {
+              await window.xcodeApi.reviewTask(taskId, revId);
+              if (activeConversationId) {
+                setTasks(await window.xcodeApi.listTasks({ conversationId: activeConversationId }));
+              }
+            }}
+            onRevise={async (taskId, instr) => {
+              await window.xcodeApi.reviseTask(taskId, instr);
+              if (activeConversationId) {
+                setTasks(await window.xcodeApi.listTasks({ conversationId: activeConversationId }));
+              }
+            }}
+            onClose={() => setInspectorOpen(false)}
+          />
+        )}
+      </div>
+
+      {/* Ctrl+K Quick Search Palette */}
+      {searchOpen && (
+        <div
+          onClick={() => setSearchOpen(false)}
+          className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-start justify-center pt-24"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl bg-[#18181d] border border-white/[0.1] shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center gap-2.5 px-4 py-3 border-b border-white/[0.07]">
+              <Search className="w-4 h-4 text-zinc-400" />
+              <input
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Konuşma, proje veya AI ajanı ara..."
+                className="flex-1 bg-transparent text-[13.5px] text-white placeholder-zinc-500 focus:outline-none"
+              />
+              <span className="text-[10.5px] text-zinc-500 font-mono">ESC</span>
+            </div>
+            <div className="max-h-72 overflow-y-auto p-2 space-y-1">
+              {conversations
+                .filter((c) => c.title.toLowerCase().includes(searchQuery.toLowerCase()))
+                .map((c) => (
+                  <button
+                    key={c.id}
+                    onClick={() => {
+                      setActiveConversationId(c.id);
+                      navigateTo('chat');
+                      setSearchOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg text-[12.5px] text-zinc-200 hover:bg-white/[0.07]"
+                  >
+                    {c.title}
+                  </button>
+                ))}
+              {agents
+                .filter((a) => a.name.toLowerCase().includes(searchQuery.toLowerCase()))
+                .map((a) => (
+                  <button
+                    key={a.id}
+                    onClick={() => {
+                      navigateTo('agents');
+                      setSearchOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg text-[12.5px] text-zinc-300 hover:bg-white/[0.07] flex justify-between"
+                  >
+                    <span>Ajan: {a.name}</span>
+                    <span className="text-[11px] text-zinc-500">{a.status}</span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,28 @@
+{
+  "name": "x-code-workspace",
+  "private": true,
+  "version": "2.0.0",
+  "description": "X-code v2 — Linux Multi-AI Agent Orchestration Desktop App (ACP -> CLI -> MCP)",
+  "license": "GPL-3.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@x-code/shared && npm run build --workspace=@x-code/protocols && npm run build --workspace=@x-code/agents && npm run build --workspace=@x-code/core && npm run build --workspace=@x-code/cli && npm run build --workspace=@x-code/desktop",
+    "build:packages": "npm run build --workspace=@x-code/shared && npm run build --workspace=@x-code/protocols && npm run build --workspace=@x-code/agents && npm run build --workspace=@x-code/core",
+    "dev:desktop": "npm run dev --workspace=@x-code/desktop",
+    "start:desktop": "npm run start --workspace=@x-code/desktop",
+    "package:linux": "npm run build && npm run package:linux --workspace=@x-code/desktop",
+    "typecheck": "npm run typecheck --workspace=@x-code/shared && npm run typecheck --workspace=@x-code/protocols && npm run typecheck --workspace=@x-code/agents && npm run typecheck --workspace=@x-code/core && npm run typecheck --workspace=@x-code/cli && npm run typecheck --workspace=@x-code/desktop",
+    "test": "npm run build:packages && node --test tests/*.test.mjs",
+    "install:desktop": "node apps/cli/scripts/install-linux-desktop.mjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

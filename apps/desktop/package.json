@@ -1,0 +1,62 @@
+{
+  "name": "@x-code/desktop",
+  "version": "2.0.0",
+  "type": "module",
+  "main": "./dist/main/index.js",
+  "description": "X-code v2 Desktop App — Multi-AI Agent Orchestration IDE",
+  "scripts": {
+    "build:main": "tsc -p tsconfig.main.json && cp src/main/preload.cjs dist/main/preload.cjs",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "dev": "vite",
+    "start": "npm run build && electron .",
+    "package:linux": "electron-builder --linux AppImage deb"
+  },
+  "dependencies": {
+    "@x-code/agents": "2.0.0",
+    "@x-code/core": "2.0.0",
+    "@x-code/protocols": "2.0.0",
+    "@x-code/shared": "2.0.0",
+    "electron-updater": "^6.3.9",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.6",
+    "@types/react": "^19.1.4",
+    "@types/react-dom": "^19.1.4",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^36.2.1",
+    "electron-builder": "^26.0.12",
+    "tailwindcss": "^4.1.6",
+    "vite": "^6.3.5"
+  },
+  "build": {
+    "appId": "io.github.cachyosuserr.xcode",
+    "productName": "X-code",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "cachyosuserr",
+        "repo": "X-code"
+      }
+    ],
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Development",
+      "maintainer": "cachyosuserr"
+    },
+    "directories": {
+      "output": "../../release"
+    }
+  }
+}

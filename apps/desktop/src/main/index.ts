@@ -1,0 +1,220 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { isBwrapAvailable, XCodeEngine } from '@x-code/core';
+import type {
+  AgentStreamEvent,
+  AgentUpdatePatch,
+  AppSettings,
+  AutomationRecord,
+  SendPromptRequest
+} from '@x-code/shared';
+import type { InstallTarget } from '@x-code/agents';
+import { AppUpdaterController } from './updater.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+let mainWindow: BrowserWindow | null = null;
+let engine: XCodeEngine;
+let updater: AppUpdaterController;
+
+function broadcastEvent(event: AgentStreamEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('xcode:event', event);
+  }
+}
+
+function resolvePreloadPath(): string {
+  const distCandidate = path.join(__dirname, 'preload.cjs');
+  if (fs.existsSync(distCandidate)) return distCandidate;
+  return path.resolve(__dirname, '../../src/main/preload.cjs');
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 1020,
+    minHeight: 680,
+    frame: false,
+    backgroundColor: '#0d0d0f',
+    title: 'X-code',
+    webPreferences: {
+      preload: resolvePreloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    void mainWindow.loadURL(devUrl);
+  } else {
+    const indexHtml = path.resolve(__dirname, '../renderer/index.html');
+    void mainWindow.loadFile(indexHtml);
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function registerIpcHandlers(): void {
+  // Window
+  ipcMain.handle('window:minimize', () => mainWindow?.minimize());
+  ipcMain.handle('window:maximize', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  });
+  ipcMain.handle('window:close', () => mainWindow?.close());
+  ipcMain.handle('app:openExternal', (_e, url: string) => {
+    if (/^https?:\/\//i.test(url)) return shell.openExternal(url);
+    return undefined;
+  });
+  ipcMain.handle('app:systemInfo', async () => ({
+    username: os.userInfo().username || 'User',
+    hostname: os.hostname(),
+    platform: process.platform,
+    version: app.getVersion() || '2.0.0',
+    bwrapAvailable: await isBwrapAvailable(),
+    isPackaged: app.isPackaged
+  }));
+
+  // Agents
+  ipcMain.handle('agents:list', () => engine.getAgents());
+  ipcMain.handle('agents:refresh', () => engine.refreshAgents());
+  ipcMain.handle('agents:toggle', (_e, agentId: string, enabled: boolean) =>
+    engine.toggleAgent(agentId, enabled)
+  );
+  ipcMain.handle('agents:config', (_e, agentId: string, patch: AgentUpdatePatch) =>
+    engine.updateAgentConfig(agentId, patch)
+  );
+  ipcMain.handle('agents:install', (_e, agentId: string, target: InstallTarget = 'cli') =>
+    engine.installAgent(agentId, target)
+  );
+  ipcMain.handle('agents:update', (_e, agentId: string) => engine.updateAgent(agentId));
+  ipcMain.handle('agents:checkUpdates', () => engine.checkAllAgentUpdates());
+
+  // Projects
+  ipcMain.handle('projects:list', () => engine.listProjects());
+  ipcMain.handle('projects:add', (_e, dirPath: string) => engine.addProject(dirPath));
+  ipcMain.handle('projects:delete', (_e, id: string) => engine.deleteProject(id));
+  ipcMain.handle('projects:pick', async () => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Proje Klasörü Seç',
+      properties: ['openDirectory']
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return engine.addProject(res.filePaths[0]);
+  });
+
+  // Conversations & Prompt
+  ipcMain.handle('conversations:list', (_e, projectId?: string) => engine.listConversations(projectId));
+  ipcMain.handle('conversations:create', (_e, opts) => engine.createConversation(opts));
+  ipcMain.handle('conversations:delete', (_e, id: string) => engine.deleteConversation(id));
+  ipcMain.handle('messages:list', (_e, conversationId: string) => engine.listMessages(conversationId));
+  ipcMain.handle('prompt:send', (_e, req: SendPromptRequest) => engine.sendPrompt(req));
+
+  // Tasks
+  ipcMain.handle('tasks:list', (_e, filter?: { conversationId?: string; projectId?: string }) =>
+    engine.listTasks(filter)
+  );
+  ipcMain.handle('tasks:cancel', (_e, taskId: string) => engine.cancelTask(taskId));
+  ipcMain.handle('tasks:approve', (_e, taskId: string) => engine.approveAndMergeTask(taskId));
+  ipcMain.handle('tasks:reject', (_e, taskId: string) => engine.rejectTask(taskId));
+  ipcMain.handle('tasks:review', (_e, taskId: string, reviewerAgentId: string) =>
+    engine.reviewTask(taskId, reviewerAgentId)
+  );
+  ipcMain.handle('tasks:revise', (_e, taskId: string, instructions: string) =>
+    engine.reviseTask(taskId, instructions)
+  );
+  ipcMain.handle('tasks:overlaps', (_e, projectId: string) => engine.detectFileOverlaps(projectId));
+
+  // Automations
+  ipcMain.handle('automations:list', (_e, projectId?: string) => engine.listAutomations(projectId));
+  ipcMain.handle(
+    'automations:save',
+    (_e, auto: Omit<AutomationRecord, 'id' | 'createdAt'> & { id?: string }) =>
+      engine.saveAutomation(auto)
+  );
+  ipcMain.handle('automations:delete', (_e, id: string) => engine.deleteAutomation(id));
+  ipcMain.handle('automations:runNow', async (_e, id: string) => {
+    const auto = engine.listAutomations().find((a) => a.id === id);
+    if (!auto) throw new Error('Otomasyon bulunamadı.');
+    const conv = engine.createConversation({
+      projectId: auto.projectId,
+      title: `[Otomasyon] ${auto.name}`,
+      mode: auto.mode,
+      chiefAgentId: auto.chiefAgentId
+    });
+    const res = await engine.sendPrompt({
+      conversationId: conv.id,
+      prompt: auto.prompt,
+      mode: auto.mode,
+      chiefAgentId: auto.chiefAgentId,
+      selectedWorkerIds: auto.workerAgentIds,
+      isolationMode: 'worktree',
+      approvalMode: 'safe'
+    });
+    engine.saveAutomation({
+      ...auto,
+      lastRunAt: new Date().toISOString(),
+      lastStatus: 'completed'
+    });
+    return { conversation: conv, tasks: res.tasks };
+  });
+
+  // Settings & Updater
+  ipcMain.handle('settings:get', () => engine.getSettings());
+  ipcMain.handle('settings:save', (_e, patch: Partial<AppSettings>) => engine.saveSettings(patch));
+  ipcMain.handle('updater:status', () => updater.getStatus());
+  ipcMain.handle('updater:check', () => updater.checkForUpdates());
+  ipcMain.handle('updater:download', () => updater.downloadUpdate());
+  ipcMain.handle('updater:install', () => updater.quitAndInstall());
+}
+
+app.whenReady().then(async () => {
+  engine = new XCodeEngine();
+  await engine.init();
+
+  // Seed current working project if user has none yet
+  if (engine.listProjects().length === 0) {
+    const defaultProj = path.resolve(__dirname, '../../../..');
+    if (fs.existsSync(defaultProj)) {
+      await engine.addProject(defaultProj);
+    }
+  }
+
+  engine.on('event', (evt: AgentStreamEvent) => broadcastEvent(evt));
+
+  updater = new AppUpdaterController((status) => {
+    broadcastEvent({
+      type: 'app_update',
+      payload: status,
+      timestamp: new Date().toISOString()
+    });
+  });
+
+  registerIpcHandlers();
+  createWindow();
+
+  if (engine.getSettings().autoCheckUpdates) {
+    setTimeout(() => {
+      void updater.checkForUpdates();
+    }, 3500).unref();
+  }
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  engine?.close();
+  if (process.platform !== 'darwin') app.quit();
+});
