@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('xcodeApi', {
   pickAndAddProject: () => ipcRenderer.invoke('projects:pick'),
   addProject: (dirPath) => ipcRenderer.invoke('projects:add', dirPath),
   deleteProject: (id) => ipcRenderer.invoke('projects:delete', id),
+  listProjectFiles: (projectId) => ipcRenderer.invoke('projects:listFiles', projectId),
+  pickImages: () => ipcRenderer.invoke('projects:pickImages'),
 
   listConversations: (projectId) => ipcRenderer.invoke('conversations:list', projectId),
   createConversation: (opts) => ipcRenderer.invoke('conversations:create', opts),
@@ -37,6 +39,13 @@ contextBridge.exposeInMainWorld('xcodeApi', {
   reviewTask: (taskId, reviewerAgentId) => ipcRenderer.invoke('tasks:review', taskId, reviewerAgentId),
   reviseTask: (taskId, instructions) => ipcRenderer.invoke('tasks:revise', taskId, instructions),
   detectOverlaps: (projectId) => ipcRenderer.invoke('tasks:overlaps', projectId),
+  synthesizeArena: (batchId, chiefAgentId) =>
+    ipcRenderer.invoke('tasks:synthesizeArena', batchId, chiefAgentId),
+
+  // Built-in Terminal
+  runTerminalCommand: (command, projectId) =>
+    ipcRenderer.invoke('terminal:run', command, projectId),
+  stopTerminalCommand: () => ipcRenderer.invoke('terminal:stop'),
 
   // Automations
   listAutomations: (projectId) => ipcRenderer.invoke('automations:list', projectId),

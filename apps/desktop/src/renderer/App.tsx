@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Crown,
   FileDiff,
@@ -8,6 +9,7 @@ import {
   Search,
   Sparkles,
   Swords,
+  Wand2,
   XCircle
 } from 'lucide-react';
 import type {
@@ -30,6 +32,7 @@ import { AgentsView } from './components/AgentsView';
 import { AutomationsView } from './components/AutomationsView';
 import { Composer } from './components/Composer';
 import { InspectorDrawer } from './components/InspectorDrawer';
+import { MarkdownContent } from './components/MarkdownContent';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar, type ActiveNavView } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
@@ -68,6 +71,12 @@ export const App: React.FC = () => {
   const [streamingByTask, setStreamingByTask] = useState<Record<string, string>>({});
   const [installLogs, setInstallLogs] = useState<string[]>([]);
   const [liveEvents, setLiveEvents] = useState<Array<{ timestamp: string; label: string; detail: string }>>([]);
+  const [projectFiles, setProjectFiles] = useState<string[]>([]);
+  const [overlaps, setOverlaps] = useState<Array<{ file: string; taskIds: string[] }>>([]);
+  const [terminalOutput, setTerminalOutput] = useState('');
+  const [terminalRunning, setTerminalRunning] = useState(false);
+  const [synthesizingBatchId, setSynthesizingBatchId] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(Date.now());
   const [isSending, setIsSending] = useState(false);
 
   const [searchOpen, setSearchOpen] = useState(false);
@@ -123,11 +132,17 @@ export const App: React.FC = () => {
     void boot();
   }, []);
 
-  // Load conversations when project changes
+  // Load conversations & project files when project changes
   useEffect(() => {
     if (!activeProjectId) return;
-    void window.xcodeApi.listConversations(activeProjectId).then((convs) => {
+    void Promise.all([
+      window.xcodeApi.listConversations(activeProjectId),
+      window.xcodeApi.listProjectFiles(activeProjectId),
+      window.xcodeApi.detectOverlaps(activeProjectId)
+    ]).then(([convs, files, ovs]) => {
       setConversations(convs);
+      setProjectFiles(files);
+      setOverlaps(ovs);
     });
   }, [activeProjectId]);
 
@@ -154,6 +169,16 @@ export const App: React.FC = () => {
         setAgents(evt.payload as AgentRecord[]);
       } else if (evt.type === 'app_update' && evt.payload) {
         setUpdateStatus(evt.payload as AppUpdateStatus);
+      } else if (evt.type === 'terminal_output' && evt.text) {
+        setTerminalOutput((prev) => (prev + evt.text!).slice(-40_000));
+        const meta = evt.payload as { done?: boolean } | undefined;
+        if (meta?.done) setTerminalRunning(false);
+      } else if (evt.type === 'automation_triggered' && evt.text) {
+        setLiveEvents((prev) => [
+          { timestamp: evt.timestamp, label: 'cron', detail: evt.text! },
+          ...prev.slice(0, 120)
+        ]);
+        void window.xcodeApi.listAutomations().then(setAutomations);
       } else if (evt.type === 'install_log' && evt.text) {
         setInstallLogs((prev) => [...prev.slice(-250), evt.text!]);
       } else if (evt.type === 'chunk' && evt.taskId && evt.text) {
@@ -220,6 +245,17 @@ export const App: React.FC = () => {
 
   const runningTasks = useMemo(() => tasks.filter((t) => t.status === 'running'), [tasks]);
   const isBusy = isSending || runningTasks.length > 0;
+
+  useEffect(() => {
+    if (!isBusy) return;
+    const t = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [isBusy]);
+
+  useEffect(() => {
+    if (!activeProjectId) return;
+    void window.xcodeApi.detectOverlaps(activeProjectId).then(setOverlaps);
+  }, [activeProjectId, tasks]);
   const enabledAgents = useMemo(
     () => agents.filter((a) => a.enabled && a.status === 'installed'),
     [agents]
@@ -241,7 +277,10 @@ export const App: React.FC = () => {
     navigateTo('chat');
   };
 
-  const handleSendPrompt = async (prompt: string, batchLines?: string[]) => {
+  const handleSendPrompt = async (
+    prompt: string,
+    opts?: { batchLines?: string[]; attachedFiles?: string[]; attachedImages?: string[] }
+  ) => {
     let projId = activeProjectId;
     if (!projId) {
       const added = await window.xcodeApi.pickAndAddProject();
@@ -280,7 +319,9 @@ export const App: React.FC = () => {
         chiefEffort,
         isolationMode,
         approvalMode,
-        batchTasks: batchLines
+        batchTasks: opts?.batchLines,
+        attachedFiles: opts?.attachedFiles,
+        attachedImages: opts?.attachedImages
       });
       const [convs, msgs, tks] = await Promise.all([
         window.xcodeApi.listConversations(projId),
@@ -522,26 +563,53 @@ export const App: React.FC = () => {
                 /* Active Multi-Agent Conversation Stream */
                 <div className="flex-1 overflow-y-auto px-6 py-5">
                   <div className="max-w-[780px] mx-auto space-y-4">
-                    {/* Live Orchestra Status Strip */}
+                    {/* Live Orchestra Status Strip with Elapsed Timers */}
                     {runningTasks.length > 0 && (
                       <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-[#151519] border border-[#258cf4]/30">
                         <Loader2 className="w-4 h-4 text-[#258cf4] animate-spin shrink-0" />
                         <span className="text-[12px] text-zinc-200 font-medium">
                           Orkestra çalışıyor ({runningTasks.length} aktif ajan):
                         </span>
-                        {runningTasks.map((t) => (
-                          <button
-                            key={t.id}
-                            onClick={() => {
-                              setSelectedTaskId(t.id);
-                              setInspectorOpen(true);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.06] text-[11.5px] text-zinc-200 hover:bg-white/[0.12]"
-                          >
-                            <span>{t.agentName}</span>
-                            <span className="text-[10px] font-mono uppercase text-sky-300">{t.protocol}</span>
-                          </button>
-                        ))}
+                        {runningTasks.map((t) => {
+                          const elapsedSec = t.startedAt
+                            ? Math.max(0, Math.floor((nowTick - new Date(t.startedAt).getTime()) / 1000))
+                            : 0;
+                          return (
+                            <button
+                              key={t.id}
+                              onClick={() => {
+                                setSelectedTaskId(t.id);
+                                setInspectorOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.06] text-[11.5px] text-zinc-200 hover:bg-white/[0.12]"
+                            >
+                              <span>{t.agentName}</span>
+                              <span className="text-[10px] font-mono uppercase text-sky-300">{t.protocol}</span>
+                              <span className="text-[10px] font-mono text-zinc-400 tabular-nums">{elapsedSec}s</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* File Overlap Conflict Alert */}
+                    {overlaps.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[12px] text-amber-200">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                          <span>
+                            Dosya çakışması tespit edildi:{' '}
+                            <span className="font-mono text-amber-100">
+                              {overlaps.map((o) => o.file).join(', ')}
+                            </span>
+                          </span>
+                        </div>
+                        <button
+                          onClick={() => setInspectorOpen(true)}
+                          className="px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 text-[11.5px] font-medium shrink-0"
+                        >
+                          Diffleri İncele
+                        </button>
                       </div>
                     )}
 
@@ -613,9 +681,7 @@ export const App: React.FC = () => {
                             )}
                           </div>
 
-                          <div className="text-[13.5px] text-zinc-200 whitespace-pre-wrap leading-relaxed break-words">
-                            {msg.content}
-                          </div>
+                          <MarkdownContent content={msg.content} />
 
                           {linkedTask && linkedTask.status === 'awaiting_approval' && (
                             <div className="pt-2 border-t border-white/[0.05] flex items-center gap-2">
@@ -652,9 +718,38 @@ export const App: React.FC = () => {
                         key={batchId}
                         className="rounded-2xl bg-[#131317] border border-purple-500/25 p-4 space-y-3"
                       >
-                        <div className="flex items-center gap-2 text-[12.5px] font-semibold text-purple-200">
-                          <Swords className="w-4 h-4 text-purple-400" />
-                          <span>Paralel Karşılaştırma ({batchTasks.length} Ajan)</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-[12.5px] font-semibold text-purple-200">
+                            <Swords className="w-4 h-4 text-purple-400" />
+                            <span>Paralel Karşılaştırma ({batchTasks.length} Ajan)</span>
+                          </div>
+                          <button
+                            disabled={synthesizingBatchId !== null}
+                            onClick={async () => {
+                              setSynthesizingBatchId(batchId);
+                              try {
+                                const synth = await window.xcodeApi.synthesizeArena(batchId, chiefAgentId);
+                                if (activeConversationId) {
+                                  const [msgs, tks] = await Promise.all([
+                                    window.xcodeApi.listMessages(activeConversationId),
+                                    window.xcodeApi.listTasks({ conversationId: activeConversationId })
+                                  ]);
+                                  setMessages(msgs);
+                                  setTasks(tks);
+                                }
+                                setSelectedTaskId(synth.id);
+                                setInspectorOpen(true);
+                              } finally {
+                                setSynthesizingBatchId(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#258cf4]/20 hover:bg-[#258cf4]/30 border border-[#258cf4]/40 text-sky-200 text-[11.5px] font-medium disabled:opacity-40 transition-colors"
+                          >
+                            <Wand2 className="w-3.5 h-3.5" />
+                            <span>
+                              {synthesizingBatchId === batchId ? 'Sentezleniyor...' : 'Şef ile Hibrit Sentezle'}
+                            </span>
+                          </button>
                         </div>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                           {batchTasks.map((t) => (
@@ -776,7 +871,8 @@ export const App: React.FC = () => {
                 onSelectApproval={setApprovalMode}
                 bwrapAvailable={bwrapAvailable}
                 isBusy={isBusy}
-                onSend={(p, batch) => void handleSendPrompt(p, batch)}
+                projectFiles={projectFiles}
+                onSend={(p, opts) => void handleSendPrompt(p, opts)}
                 onStop={() => void handleStopAll()}
               />
             </div>
@@ -791,6 +887,17 @@ export const App: React.FC = () => {
             onSelectTask={setSelectedTaskId}
             agents={agents}
             liveEvents={liveEvents}
+            terminalOutput={terminalOutput}
+            terminalRunning={terminalRunning}
+            onRunTerminal={async (cmd) => {
+              setTerminalRunning(true);
+              await window.xcodeApi.runTerminalCommand(cmd, activeProjectId ?? undefined);
+            }}
+            onStopTerminal={async () => {
+              await window.xcodeApi.stopTerminalCommand();
+              setTerminalRunning(false);
+            }}
+            onClearTerminal={() => setTerminalOutput('')}
             onApprove={async (taskId) => {
               await window.xcodeApi.approveTask(taskId);
               if (activeConversationId) {

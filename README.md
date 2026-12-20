@@ -8,11 +8,15 @@ Linux için **Çoklu AI Ajan Orkestrasyon Masaüstü Uygulaması** — cihazdaki
   1. **ACP (Agent Client Protocol — JSON-RPC 2.0):** `devin acp`, `opencode acp`, `claude-agent-acp`, `codex-acp` ile çift yönlü canlı akış ve araç olayları.
   2. **Yapılandırılmış CLI Akışı (`stream-json` / NDJSON):** `agy`, `claude`, `codebuff`, `aider` ve diğer CLI araçları.
   3. **MCP (Son Seçenek & Şef Köprüsü):** Yerleşik X-code MCP sunucusu ile Şef ajanların tüm aktif işçileri standart araç çağrılarıyla yönetmesi.
-- **4 Çalışma Modu:**
-  - **Orkestra (Şef):** Seçilen Şef AI görevi planlar, aktif yardımcı ajanlara dağıtır ve sonuçları birleştirir.
+- **6 Çalışma Modu:**
+  - **Orkestra (Şef):** Seçilen Şef AI görevi planlar, uzmanlık etiketlerine göre aktif yardımcı ajanlara dağıtır ve sonuçları birleştirir.
+  - **Konsey (Tartışma):** Tüm aktif AI ajanları bağımsız mimari görüş üretir, ardından Şef ortak nihai karar ve uygulama planı sentezler.
+  - **Kodla → İncele → Düzelt (Zincir):** Bir AI kodu yazar, farklı bir AI ailesi çapraz inceler, sorun tespit edilirse aynı worktree üzerinde otomatik revizyon uygulanır.
   - **Toplu Görev (Broadcast):** Tek istemi veya satır bazlı görev listesini aktif AI havuzuna paralel dağıtır.
-  - **Paralel Arena:** Aynı istemi seçili tüm AI ajanlarında ayrı izole `git worktree` içinde paralel çalıştırıp diff/sonuçları yan yana karşılaştırır.
-  - **Tekil Sohbet:** Seçili tek AI ile doğrudan iletişim.
+  - **Paralel Arena + Şef Sentezi:** Aynı istemi seçili tüm AI ajanlarında ayrı izole `git worktree` içinde paralel çalıştırır; kazananı seçebilir veya **"Şef ile Hibrit Sentezle"** ile en iyi parçaları tek yamada birleştirebilirsin.
+  - **Tekil Sohbet:** Seçili (veya `@ajan` etiketli) tek AI ile doğrudan iletişim.
+- **Zengin Komut Kutusu & Sohbet:** Markdown + kopyalanabilir kod blokları, `@dosya` / `@ajan` otomatik tamamlama, görsel ekleme, iki sütunlu canlı model + düşünme düzeyi (`effort`) seçici.
+- **Gerçek Arka Plan Otomasyon Zamanlayıcısı (Cron) & Dahili Terminal:** Zamanlanmış çoklu AI görevleri tamamlandığında Linux masaüstü bildirimi gönderir; sağ paneldeki dahili terminalden proje testleri ve AI `auth` komutları doğrudan çalıştırılabilir.
 - **Anlık Ajan Aç / Kapa & Rol Yönetimi:** İstediğin AI ajanını tek tıkla devre dışı bırakabilir, `Şef + İşçi`, `Sadece İşçi` veya `Sadece İnceleyici` olarak atayabilirsin.
 - **Güvenli Keşif & Tek Tıkla CLI / ACP Kurulumu:** Electron GUI uygulamalarını (ör. `freebuff-desktop`) pencere açmadan ayırt eder; eksik CLI ve ACP köprülerini izole `~/.local/share/x-code/toolchains/` dizinine tek tıkla kurar ve günceller.
 - **OS İzolasyonu & Otomatik Rollback:** Her işçi izole `git worktree` + Linux `bubblewrap` (`bwrap`) sandbox içinde çalışır; `.env*` ve `.agentignore` dosyaları gizlenir; birleştirme sonrası doğrulama başarısız olursa otomatik Git rollback uygulanır.

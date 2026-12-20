@@ -72,6 +72,7 @@ rl.on('line', (line) => {
       selectedModel: 'default',
       selectedEffort: 'default',
       supportsEffort: false,
+      specialties: [],
       fallbackPriority: 1,
       installSpec: { kind: 'info_only', docsUrl: 'https://example.com' }
     },
@@ -111,6 +112,7 @@ test('Protocol router prioritizes ACP -> CLI -> MCP and falls back cleanly', asy
       selectedModel: 'default',
       selectedEffort: 'default',
       supportsEffort: false,
+      specialties: [],
       fallbackPriority: 1,
       installSpec: { kind: 'info_only', docsUrl: 'https://example.com' }
     },
@@ -140,6 +142,7 @@ test('Protocol router prioritizes ACP -> CLI -> MCP and falls back cleanly', asy
       selectedModel: 'default',
       selectedEffort: 'default',
       supportsEffort: false,
+      specialties: [],
       fallbackPriority: 9,
       installSpec: { kind: 'info_only', docsUrl: 'https://example.com' }
     },

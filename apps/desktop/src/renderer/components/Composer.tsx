@@ -1,14 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
+  AtSign,
   Check,
   ChevronDown,
   Crown,
+  FileCode2,
   FolderGit2,
   GitBranch,
+  GitPullRequestDraft,
+  ImagePlus,
   Layers,
   Laptop,
   ListChecks,
+  MessageSquareMore,
   Plus,
   Radio,
   RefreshCw,
@@ -18,6 +23,7 @@ import {
   Square,
   Swords,
   Users,
+  X,
   Zap
 } from 'lucide-react';
 import type {
@@ -50,7 +56,11 @@ interface ComposerProps {
   onSelectApproval: (mode: ApprovalMode) => void;
   bwrapAvailable: boolean;
   isBusy: boolean;
-  onSend: (prompt: string, batchLines?: string[]) => void;
+  projectFiles: string[];
+  onSend: (
+    prompt: string,
+    opts?: { batchLines?: string[]; attachedFiles?: string[]; attachedImages?: string[] }
+  ) => void;
   onStop: () => void;
 }
 
@@ -61,8 +71,20 @@ const MODE_META: Record<
   conductor: {
     label: 'Orkestra (Şef)',
     short: 'Şef',
-    desc: 'Seçili Şef AI görevi planlar ve aktif diğer AI ajanlarına dağıtır',
+    desc: 'Seçili Şef AI görevi planlar ve uzmanlıklarına göre aktif diğer AI ajanlarına dağıtır',
     icon: <Crown className="w-3.5 h-3.5 text-amber-400" />
+  },
+  council: {
+    label: 'Konsey (Tartışma)',
+    short: 'Konsey',
+    desc: 'Tüm aktif AI ajanları bağımsız mimari görüş üretir, Şef ortak nihai karar sentezler',
+    icon: <MessageSquareMore className="w-3.5 h-3.5 text-cyan-400" />
+  },
+  pipeline: {
+    label: 'Kodla → İncele → Düzelt',
+    short: 'Zincir',
+    desc: 'Bir AI kodu yazar, farklı bir AI ailesi çapraz inceler, sorun varsa otomatik revize edilir',
+    icon: <GitPullRequestDraft className="w-3.5 h-3.5 text-emerald-400" />
   },
   broadcast: {
     label: 'Toplu Görev',
@@ -79,8 +101,8 @@ const MODE_META: Record<
   direct: {
     label: 'Tekil Sohbet',
     short: 'Tekil',
-    desc: 'Yalnızca seçili tek AI ajanı ile doğrudan iletişim kurar',
-    icon: <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+    desc: 'Yalnızca seçili (veya @etiketli) tek AI ajanı ile doğrudan iletişim kurar',
+    icon: <Sparkles className="w-3.5 h-3.5 text-zinc-300" />
   }
 };
 
@@ -104,14 +126,18 @@ export const Composer: React.FC<ComposerProps> = ({
   onSelectApproval,
   bwrapAvailable,
   isBusy,
+  projectFiles,
   onSend,
   onStop
 }) => {
   const [text, setText] = useState('');
+  const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
+  const [attachedImages, setAttachedImages] = useState<string[]>([]);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [splitLinesAsBatch, setSplitLinesAsBatch] = useState(false);
-  const [openMenu, setOpenMenu] = useState<'project' | 'isolation' | 'chief' | 'roster' | 'mode' | 'approval' | null>(
-    null
-  );
+  const [openMenu, setOpenMenu] = useState<
+    'project' | 'isolation' | 'chief' | 'roster' | 'mode' | 'approval' | 'attach' | null
+  >(null);
   const [focusedPickerAgentId, setFocusedPickerAgentId] = useState<string>(chiefAgentId);
   const [modelSearch, setModelSearch] = useState('');
   const [customModelInput, setCustomModelInput] = useState('');
@@ -185,6 +211,43 @@ export const Composer: React.FC<ComposerProps> = ({
     return [];
   }, [focusedAgent, chiefModel]);
 
+  const mentionMatches = useMemo(() => {
+    if (mentionQuery === null) return { agents: [], files: [] };
+    const q = mentionQuery.toLowerCase();
+    const matchedAgents = enabledAgents.filter(
+      (a) => a.id.toLowerCase().includes(q) || a.name.toLowerCase().includes(q)
+    );
+    const matchedFiles = projectFiles
+      .filter((f) => f.toLowerCase().includes(q))
+      .slice(0, 12);
+    return { agents: matchedAgents.slice(0, 6), files: matchedFiles };
+  }, [mentionQuery, enabledAgents, projectFiles]);
+
+  const handleTextChange = (val: string) => {
+    setText(val);
+    const match = val.match(/(?:^|\s)@([^\s]*)$/);
+    setMentionQuery(match ? match[1] : null);
+  };
+
+  const applyMentionAgent = (agentId: string) => {
+    setText((prev) => prev.replace(/@([^\s]*)$/, `@${agentId} `));
+    setMentionQuery(null);
+  };
+
+  const applyMentionFile = (filePath: string) => {
+    setAttachedFiles((prev) => (prev.includes(filePath) ? prev : [...prev, filePath]));
+    setText((prev) => prev.replace(/(?:^|\s)@([^\s]*)$/, ' ').trimStart());
+    setMentionQuery(null);
+  };
+
+  const handlePickImages = async () => {
+    setOpenMenu(null);
+    const picked = await window.xcodeApi.pickImages();
+    if (picked.length > 0) {
+      setAttachedImages((prev) => Array.from(new Set([...prev, ...picked])));
+    }
+  };
+
   const handleSubmit = () => {
     const trimmed = text.trim();
     if (!trimmed || isBusy) return;
@@ -195,8 +258,13 @@ export const Composer: React.FC<ComposerProps> = ({
             .map((l) => l.replace(/^[-*\d.)\s]+/, '').trim())
             .filter(Boolean)
         : undefined;
+    const filesToSend = attachedFiles.length > 0 ? [...attachedFiles] : undefined;
+    const imagesToSend = attachedImages.length > 0 ? [...attachedImages] : undefined;
     setText('');
-    onSend(trimmed, batchLines);
+    setAttachedFiles([]);
+    setAttachedImages([]);
+    setMentionQuery(null);
+    onSend(trimmed, { batchLines, attachedFiles: filesToSend, attachedImages: imagesToSend });
   };
 
   return (
@@ -320,12 +388,98 @@ export const Composer: React.FC<ComposerProps> = ({
           )}
         </div>
 
-        {/* Prompt Input */}
-        <div className="px-3.5 pt-3 pb-2">
+        {/* Attached Files & Images Chips */}
+        {(attachedFiles.length > 0 || attachedImages.length > 0) && (
+          <div className="px-3.5 pt-2.5 flex flex-wrap gap-1.5">
+            {attachedFiles.map((f) => (
+              <span
+                key={f}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-sky-500/12 border border-sky-500/30 text-[11px] font-mono text-sky-200"
+              >
+                <FileCode2 className="w-3 h-3" />
+                <span className="max-w-[200px] truncate">{f}</span>
+                <button
+                  onClick={() => setAttachedFiles((prev) => prev.filter((x) => x !== f))}
+                  className="hover:text-white"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+            {attachedImages.map((img) => (
+              <span
+                key={img}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-purple-500/12 border border-purple-500/30 text-[11px] font-mono text-purple-200"
+              >
+                <ImagePlus className="w-3 h-3" />
+                <span className="max-w-[180px] truncate">{img.split('/').pop()}</span>
+                <button
+                  onClick={() => setAttachedImages((prev) => prev.filter((x) => x !== img))}
+                  className="hover:text-white"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Prompt Input with @agent / @file Autocomplete Popover */}
+        <div className="px-3.5 pt-3 pb-2 relative">
+          {mentionQuery !== null &&
+            (mentionMatches.agents.length > 0 || mentionMatches.files.length > 0) && (
+              <div className="absolute bottom-full left-3.5 mb-2 w-80 max-h-64 overflow-y-auto rounded-xl bg-[#1c1c22] border border-white/[0.12] shadow-2xl p-1.5 z-50 space-y-1">
+                {mentionMatches.agents.length > 0 && (
+                  <div>
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      AI Ajanı Etiketle (@ajan)
+                    </div>
+                    {mentionMatches.agents.map((a) => (
+                      <button
+                        key={a.id}
+                        onClick={() => applyMentionAgent(a.id)}
+                        className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-white/[0.08] flex items-center justify-between text-[12px] text-zinc-200"
+                      >
+                        <span className="flex items-center gap-2">
+                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: a.accentColor }} />
+                          <span>@{a.id}</span>
+                          <span className="text-zinc-500 text-[11px]">{a.name}</span>
+                        </span>
+                        <span className="text-[10px] font-mono uppercase text-zinc-500">
+                          {a.preferredProtocol}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {mentionMatches.files.length > 0 && (
+                  <div>
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Proje Dosyası Ekle (@dosya)
+                    </div>
+                    {mentionMatches.files.map((f) => (
+                      <button
+                        key={f}
+                        onClick={() => applyMentionFile(f)}
+                        className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-white/[0.08] flex items-center gap-2 text-[11.5px] font-mono text-zinc-300 truncate"
+                      >
+                        <FileCode2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        <span className="truncate">{f}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
           <textarea
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => handleTextChange(e.target.value)}
             onKeyDown={(e) => {
+              if (e.key === 'Escape' && mentionQuery !== null) {
+                setMentionQuery(null);
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 handleSubmit();
@@ -334,14 +488,18 @@ export const Composer: React.FC<ComposerProps> = ({
             rows={3}
             placeholder={
               mode === 'conductor'
-                ? `Orkestra Şefi (${chief?.name ?? 'AI'}) için görev yazın — diğer aktif AI'lara otomatik dağıtır...`
-                : mode === 'arena'
-                  ? `Paralel Arena: Aynı görevi aktif ${enabledAgents.length} AI ajanına aynı anda gönderip karşılaştırın...`
-                  : mode === 'broadcast'
-                    ? splitLinesAsBatch
-                      ? 'Her satıra bir görev yazın (aktif AI havuzuna paralel dağıtılır)...'
-                      : `Toplu Görev: Aktif ${enabledAgents.length} AI ajanına aynı anda komut verin...`
-                    : `${chief?.name ?? 'AI'} ile doğrudan konuşun...`
+                ? `Orkestra Şefi (${chief?.name ?? 'AI'}) için görev yazın... (@dosya veya @ajan etiketleyebilirsiniz)`
+                : mode === 'council'
+                  ? `Konsey: ${enabledAgents.length} AI bağımsız görüş üretsin, Şef nihai kararı sentezlesin...`
+                  : mode === 'pipeline'
+                    ? `Zincir (Kodla → İncele → Düzelt): ${chief?.name ?? 'AI'} yazsın, diğer AI çapraz incelesin...`
+                    : mode === 'arena'
+                      ? `Paralel Arena: Aynı görevi aktif ${enabledAgents.length} AI ajanına paralel gönderip kıyaslayın...`
+                      : mode === 'broadcast'
+                        ? splitLinesAsBatch
+                          ? 'Her satıra bir görev yazın (aktif AI havuzuna paralel dağıtılır)...'
+                          : `Toplu Görev: Aktif ${enabledAgents.length} AI ajanına aynı anda komut verin...`
+                        : `${chief?.name ?? 'AI'} ile doğrudan konuşun (@dosya ekleyebilirsiniz)...`
             }
             className="w-full bg-transparent text-[13.5px] text-zinc-100 placeholder-zinc-500 resize-none focus:outline-none leading-relaxed max-h-48"
           />
@@ -350,14 +508,48 @@ export const Composer: React.FC<ComposerProps> = ({
         {/* Bottom Controls Strip — matching screenshot */}
         <div className="flex items-center justify-between px-3 py-2.5 gap-2">
           <div className="flex items-center gap-1.5 flex-wrap">
-            {/* + Button */}
-            <button
-              onClick={onPickProject}
-              title="Proje Klasörü Ekle"
-              className="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.07] transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
+            {/* + Context / Image / File Attachment Menu */}
+            <div className="relative">
+              <button
+                onClick={() => setOpenMenu(openMenu === 'attach' ? null : 'attach')}
+                title="Dosya, Görsel veya @ajan Ekle"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.07] transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+              {openMenu === 'attach' && (
+                <div className="absolute bottom-full left-0 mb-2 w-56 rounded-xl bg-[#1c1c21] border border-white/[0.1] shadow-2xl p-1.5 z-50 space-y-0.5 text-[12px]">
+                  <button
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setText((t) => `${t}${t && !t.endsWith(' ') ? ' ' : ''}@`);
+                      setMentionQuery('');
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-200 hover:bg-white/[0.07] flex items-center gap-2"
+                  >
+                    <AtSign className="w-3.5 h-3.5 text-sky-400" />
+                    <span>@Dosya veya @Ajan Ekle</span>
+                  </button>
+                  <button
+                    onClick={() => void handlePickImages()}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-200 hover:bg-white/[0.07] flex items-center gap-2"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5 text-purple-400" />
+                    <span>Görsel / Ekran Görüntüsü Ekle</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onPickProject();
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-200 hover:bg-white/[0.07] flex items-center gap-2"
+                  >
+                    <FolderGit2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Başka Proje Klasörü Aç</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             {/* Chief / Conductor Agent + Rich Searchable Model & Effort Selector */}
             <div className="relative">

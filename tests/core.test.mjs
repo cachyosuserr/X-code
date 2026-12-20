@@ -11,6 +11,7 @@ import {
   captureWorktreeDiff,
   cleanupWorktree,
   createTaskWorktree,
+  matchesCron,
   mergeDiffWithRollback,
   XCodeEngine
 } from '../packages/core/dist/index.js';
@@ -96,6 +97,15 @@ test('XCodeEngine persists agent enable/disable toggles, projects, and automatio
 
   engine.close();
   await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
+test('Cron scheduler expression matcher evaluates schedules accurately', () => {
+  const sample = new Date(2026, 11, 20, 14, 30); // Sun Dec 20 2026 14:30
+  assert.equal(matchesCron('30 14 * * *', sample), true);
+  assert.equal(matchesCron('*/15 14 * * 0', sample), true);
+  assert.equal(matchesCron('*/15 14 * * 7', sample), true);
+  assert.equal(matchesCron('0 2 * * *', sample), false);
+  assert.equal(matchesCron('invalid cron', sample), false);
 });
 
 test('Safe agent discovery detects local CLIs without spawning GUI apps', async () => {

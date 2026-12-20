@@ -50,9 +50,14 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
   return (
     <div className="h-full overflow-y-auto px-8 py-6 max-w-4xl mx-auto space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-white tracking-tight">Automations</h1>
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-xl font-semibold text-white tracking-tight">Automations</h1>
+          <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+            Cron Zamanlayıcı Aktif
+          </span>
+        </div>
         <p className="text-[13px] text-zinc-400 mt-0.5">
-          Zamanlanmış veya tek tıkla tetiklenebilir çoklu AI ajan iş akışları (ör. gece güvenlik taraması, test tamamlama, çapraz inceleme).
+          Zamanlanmış veya tek tıkla tetiklenebilir çoklu AI ajan iş akışları — tamamlandığında Linux masaüstü bildirimi gönderir.
         </p>
       </div>
 
@@ -86,6 +91,8 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
               className="flex-1 bg-[#0e0e11] border border-white/[0.08] rounded-lg px-2.5 py-2 text-[12px] text-zinc-200 focus:outline-none"
             >
               <option value="conductor">Orkestra (Şef)</option>
+              <option value="council">Konsey (Tartışma)</option>
+              <option value="pipeline">Kodla → İncele → Düzelt</option>
               <option value="broadcast">Toplu Görev</option>
               <option value="arena">Paralel Arena</option>
             </select>

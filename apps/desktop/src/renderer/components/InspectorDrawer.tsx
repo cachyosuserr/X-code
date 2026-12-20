@@ -5,8 +5,11 @@ import {
   Eye,
   FileDiff,
   GitMerge,
+  Play,
   RefreshCw,
+  Square,
   Terminal,
+  Trash2,
   X
 } from 'lucide-react';
 import type { AgentRecord, TaskRecord } from '@x-code/shared';
@@ -17,6 +20,11 @@ interface InspectorDrawerProps {
   onSelectTask: (id: string) => void;
   agents: AgentRecord[];
   liveEvents: Array<{ timestamp: string; label: string; detail: string }>;
+  terminalOutput: string;
+  terminalRunning: boolean;
+  onRunTerminal: (command: string) => Promise<void>;
+  onStopTerminal: () => Promise<void>;
+  onClearTerminal: () => void;
   onApprove: (taskId: string) => Promise<void>;
   onReject: (taskId: string) => Promise<void>;
   onReview: (taskId: string, reviewerAgentId: string) => Promise<void>;
@@ -24,19 +32,34 @@ interface InspectorDrawerProps {
   onClose: () => void;
 }
 
+const QUICK_COMMANDS = [
+  { label: 'git status', cmd: 'git status -sb' },
+  { label: 'x-code discover', cmd: 'x-code discover' },
+  { label: 'npm test', cmd: 'npm test' },
+  { label: 'codex doctor', cmd: '/usr/lib/chatgpt/resources/codex doctor' },
+  { label: 'devin auth', cmd: 'devin auth status' },
+  { label: 'kilo auth', cmd: 'kilo auth list' }
+];
+
 export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   tasks,
   selectedTaskId,
   onSelectTask,
   agents,
   liveEvents,
+  terminalOutput,
+  terminalRunning,
+  onRunTerminal,
+  onStopTerminal,
+  onClearTerminal,
   onApprove,
   onReject,
   onReview,
   onRevise,
   onClose
 }) => {
-  const [tab, setTab] = useState<'diff' | 'events'>('diff');
+  const [tab, setTab] = useState<'diff' | 'events' | 'terminal'>('diff');
+  const [termInput, setTermInput] = useState('');
   const [reviseText, setReviseText] = useState('');
   const [reviewerId, setReviewerId] = useState(
     agents.find((a) => a.enabled && a.status === 'installed')?.id ?? 'claude'
@@ -87,8 +110,16 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
               tab === 'events' ? 'bg-white/[0.09] text-white font-medium' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
+            <span>Akış</span>
+          </button>
+          <button
+            onClick={() => setTab('terminal')}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] transition-colors ${
+              tab === 'terminal' ? 'bg-white/[0.09] text-white font-medium' : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
             <Terminal className="w-3.5 h-3.5" />
-            <span>Canlı Akış</span>
+            <span>Terminal</span>
           </button>
         </div>
         <button
@@ -99,7 +130,68 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
         </button>
       </div>
 
-      {tab === 'events' ? (
+      {tab === 'terminal' ? (
+        <div className="flex-1 flex flex-col overflow-hidden p-3 space-y-2.5">
+          <div className="flex flex-wrap gap-1.5">
+            {QUICK_COMMANDS.map((q) => (
+              <button
+                key={q.label}
+                onClick={() => void onRunTerminal(q.cmd)}
+                className="px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.07] text-[11px] font-mono text-zinc-300"
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 rounded-xl bg-[#09090b] border border-white/[0.08] overflow-auto p-3 font-mono text-[11.5px] text-zinc-200 whitespace-pre-wrap">
+            {terminalOutput || 'Proje veya AI auth/test komutlarını buradan çalıştırabilirsiniz...'}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <input
+              value={termInput}
+              onChange={(e) => setTermInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && termInput.trim()) {
+                  void onRunTerminal(termInput.trim());
+                  setTermInput('');
+                }
+              }}
+              placeholder="Komut yaz (ör. npm run build, git diff)..."
+              className="flex-1 bg-[#0e0e11] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[12px] font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-[#258cf4]/50"
+            />
+            {terminalRunning ? (
+              <button
+                onClick={() => void onStopTerminal()}
+                title="Durdur"
+                className="p-2 rounded-lg bg-red-500/80 hover:bg-red-500 text-white"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+              </button>
+            ) : (
+              <button
+                onClick={() => {
+                  if (!termInput.trim()) return;
+                  void onRunTerminal(termInput.trim());
+                  setTermInput('');
+                }}
+                title="Çalıştır"
+                className="p-2 rounded-lg bg-[#258cf4] hover:bg-[#3b9cff] text-white"
+              >
+                <Play className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              onClick={onClearTerminal}
+              title="Temizle"
+              className="p-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-400 hover:text-zinc-200"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : tab === 'events' ? (
         <div className="flex-1 overflow-y-auto p-3 space-y-1.5 font-mono text-[11px]">
           {liveEvents.length === 0 ? (
             <div className="text-zinc-500 text-center py-10 font-sans text-[12.5px]">

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   checkAgentVersions,
@@ -78,6 +79,94 @@ function parseDelegationDirectives(chiefOutput: string): DelegationSpec[] {
     }
   }
   return specs;
+}
+
+const IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'release',
+  '.x-code',
+  '.next',
+  'target',
+  '__pycache__',
+  '.venv'
+]);
+
+async function walkProjectFiles(rootDir: string, maxFiles = 600): Promise<string[]> {
+  const results: string[] = [];
+  const queue: string[] = [''];
+
+  while (queue.length > 0 && results.length < maxFiles) {
+    const relDir = queue.shift()!;
+    const absDir = path.join(rootDir, relDir);
+    let entries;
+    try {
+      entries = await fs.readdir(absDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (results.length >= maxFiles) break;
+      if (IGNORED_DIRS.has(ent.name)) continue;
+      const relPath = relDir ? path.join(relDir, ent.name) : ent.name;
+      if (ent.isDirectory()) {
+        queue.push(relPath);
+      } else if (ent.isFile()) {
+        results.push(relPath);
+      }
+    }
+  }
+  return results.sort();
+}
+
+async function buildEnrichedPrompt(
+  projectPath: string,
+  rawPrompt: string,
+  attachedFiles?: string[],
+  attachedImages?: string[]
+): Promise<string> {
+  const sections: string[] = [rawPrompt];
+
+  if (attachedFiles && attachedFiles.length > 0) {
+    const fileBlocks: string[] = [];
+    for (const rel of attachedFiles.slice(0, 12)) {
+      const resolved = path.resolve(projectPath, rel);
+      const backRel = path.relative(projectPath, resolved);
+      if (backRel.startsWith('..') || path.isAbsolute(backRel)) continue;
+      try {
+        const content = await fs.readFile(resolved, 'utf8');
+        fileBlocks.push(
+          `--- Eklenen Dosya: ${rel} ---\n\`\`\`\n${content.slice(0, 12_000)}\n\`\`\``
+        );
+      } catch {
+        fileBlocks.push(`--- Eklenen Dosya: ${rel} (okunamadı) ---`);
+      }
+    }
+    if (fileBlocks.length > 0) {
+      sections.push('\nEklenen Proje Dosyaları:\n' + fileBlocks.join('\n\n'));
+    }
+  }
+
+  if (attachedImages && attachedImages.length > 0) {
+    sections.push(
+      '\nEklenen Görseller / Referans Dosyalar:\n' +
+        attachedImages.map((img) => `- ${img}`).join('\n')
+    );
+  }
+
+  return sections.join('\n');
+}
+
+function extractMentionedAgentIds(prompt: string, availableIds: string[]): string[] {
+  const found: string[] = [];
+  const lower = prompt.toLowerCase();
+  for (const id of availableIds) {
+    const re = new RegExp(`(^|\\s)@${id}\\b`, 'i');
+    if (re.test(lower)) found.push(id);
+  }
+  return found;
 }
 
 export class XCodeEngine extends EventEmitter {
@@ -195,6 +284,12 @@ export class XCodeEngine extends EventEmitter {
     this.store.deleteProject(id);
   }
 
+  async listProjectFiles(projectId: string): Promise<string[]> {
+    const project = this.store.getProject(projectId);
+    if (!project) return [];
+    return walkProjectFiles(project.path, 600);
+  }
+
   createConversation(opts: {
     projectId: string;
     title?: string;
@@ -290,19 +385,43 @@ export class XCodeEngine extends EventEmitter {
       conversationId: conv.id,
       senderRole: 'user',
       content: req.prompt,
+      metaJson:
+        req.attachedFiles?.length || req.attachedImages?.length
+          ? JSON.stringify({
+              attachedFiles: req.attachedFiles ?? [],
+              attachedImages: req.attachedImages ?? []
+            })
+          : undefined,
       createdAt: new Date().toISOString()
     };
     this.store.addMessage(userMessage);
     this.emitEvent({ type: 'message_added', conversationId: conv.id, payload: userMessage });
 
+    const enrichedPrompt = await buildEnrichedPrompt(
+      project.path,
+      req.prompt,
+      req.attachedFiles,
+      req.attachedImages
+    );
+
+    const enabledPool = this.agents.filter(
+      (a) => a.enabled && a.status === 'installed' && a.role !== 'disabled'
+    );
+    const mentionedIds = extractMentionedAgentIds(
+      req.prompt,
+      enabledPool.map((a) => a.id)
+    );
+
     if (req.mode === 'direct') {
+      const targetId = mentionedIds[0] ?? req.chiefAgentId;
+      const targetAgent = this.getAgent(targetId);
       const task = await this.runSingleTask({
         conversationId: conv.id,
         project,
-        agentId: req.chiefAgentId,
-        model: req.chiefModel,
-        effort: req.chiefEffort,
-        prompt: req.prompt,
+        agentId: targetId,
+        model: targetId === req.chiefAgentId ? req.chiefModel : targetAgent?.selectedModel,
+        effort: targetId === req.chiefAgentId ? req.chiefEffort : targetAgent?.selectedEffort,
+        prompt: enrichedPrompt,
         kind: 'chief',
         isolationMode: req.isolationMode,
         approvalMode: req.approvalMode
@@ -310,27 +429,157 @@ export class XCodeEngine extends EventEmitter {
       return { userMessage, tasks: [task] };
     }
 
-    if (req.mode === 'arena' || req.mode === 'broadcast') {
-      const activePool = this.agents.filter(
-        (a) =>
-          a.enabled &&
-          a.status === 'installed' &&
-          a.role !== 'disabled' &&
-          (!req.selectedWorkerIds || req.selectedWorkerIds.length === 0 || req.selectedWorkerIds.includes(a.id))
+    if (req.mode === 'council') {
+      const councilPool =
+        mentionedIds.length > 0
+          ? enabledPool.filter((a) => mentionedIds.includes(a.id))
+          : enabledPool.filter(
+              (a) =>
+                !req.selectedWorkerIds ||
+                req.selectedWorkerIds.length === 0 ||
+                req.selectedWorkerIds.includes(a.id)
+            );
+
+      if (councilPool.length === 0) {
+        this.appendSystemMessage(conv.id, 'Konsey modu için en az bir aktif AI ajanı gerekli.');
+        return { userMessage, tasks: [] };
+      }
+
+      const batchId = crypto.randomUUID();
+      this.appendSystemMessage(
+        conv.id,
+        `Konsey (Tartışma) başlatıldı: ${councilPool.map((a) => a.name).join(', ')} bağımsız analiz üretiyor, ardından Şef ortak karar sentezleyecek.`
       );
 
+      const proposalPrompt = [
+        'Sen çoklu AI Mimari Konseyinin bir üyesisin. Görevi salt-okunur olarak analiz et.',
+        'Net, somut bir mimari öneri, potansiyel riskler ve adım adım uygulama planı sun.',
+        '',
+        enrichedPrompt
+      ].join('\n');
+
+      const proposals = await Promise.all(
+        councilPool.map((member) =>
+          this.runSingleTask({
+            conversationId: conv.id,
+            project,
+            batchId,
+            agentId: member.id,
+            model: member.selectedModel,
+            effort: member.selectedEffort,
+            prompt: proposalPrompt,
+            kind: 'reviewer',
+            isolationMode: 'local',
+            approvalMode: 'plan',
+            readOnly: true
+          })
+        )
+      );
+
+      const summaryInput = proposals
+        .map(
+          (p) =>
+            `### ${p.agentName} (${p.model}) Önerisi:\n${(p.outputText || p.error || '(çıktı yok)').slice(0, 6000)}`
+        )
+        .join('\n\n---\n\n');
+
+      const synthesisPrompt = [
+        'Sen Konsey Orkestra Şefisin. Aşağıda farklı AI ajanlarının aynı problem için ürettiği bağımsız öneriler var.',
+        '1) Ortak uzlaşılan noktaları özetle,',
+        '2) Çelişen görüşleri kıyasla ve hangisinin daha doğru olduğunu gerekçelendir,',
+        '3) Nihai en güçlü karar ve adım adım uygulama planını sun.',
+        '',
+        `Orijinal İstek:\n${req.prompt}`,
+        '',
+        summaryInput
+      ].join('\n');
+
+      const chiefSynthesis = await this.runSingleTask({
+        conversationId: conv.id,
+        project,
+        batchId,
+        agentId: req.chiefAgentId,
+        model: req.chiefModel,
+        effort: req.chiefEffort,
+        prompt: synthesisPrompt,
+        kind: 'chief',
+        isolationMode: 'local',
+        approvalMode: 'plan',
+        readOnly: true
+      });
+
+      return { userMessage, tasks: [...proposals, chiefSynthesis] };
+    }
+
+    if (req.mode === 'pipeline') {
+      const implementerId = mentionedIds[0] ?? req.chiefAgentId;
+      const reviewer = enabledPool.find((a) => a.id !== implementerId);
+
+      this.appendSystemMessage(
+        conv.id,
+        `Otomatik Zincir (Kodla → İncele → Düzelt) başladı: Kodlayıcı=${this.getAgent(implementerId)?.name ?? implementerId}${reviewer ? ` → İnceleyici=${reviewer.name}` : ''}`
+      );
+
+      const implTask = await this.runSingleTask({
+        conversationId: conv.id,
+        project,
+        agentId: implementerId,
+        model: implementerId === req.chiefAgentId ? req.chiefModel : undefined,
+        effort: implementerId === req.chiefAgentId ? req.chiefEffort : undefined,
+        prompt: enrichedPrompt,
+        kind: 'worker',
+        isolationMode: 'worktree',
+        approvalMode: req.approvalMode
+      });
+
+      const allTasks: TaskRecord[] = [implTask];
+
+      if (reviewer && implTask.diff && implTask.diff.trim()) {
+        this.appendSystemMessage(
+          conv.id,
+          `${reviewer.name} üretilen değişikliği salt-okunur çapraz incelemeden geçiriyor...`
+        );
+        const reviewed = await this.reviewTask(implTask.id, reviewer.id);
+        const reviewText = reviewed.peerReview ?? '';
+        const needsRevision =
+          /\b(critical|bug|hata|sorun|security|güvenlik|revise|düzelt|fix required|eksik)\b/i.test(
+            reviewText
+          ) && !/\b(lgtm|no issues|sorun yok|hata bulunmadı)\b/i.test(reviewText);
+
+        if (needsRevision && implTask.worktreePath) {
+          this.appendSystemMessage(
+            conv.id,
+            `İnceleme geri bildirimine göre ${implTask.agentName} aynı worktree üzerinde otomatik revizyon yapıyor...`
+          );
+          const revised = await this.reviseTask(implTask.id, reviewText.slice(0, 6000));
+          allTasks.push(revised);
+        }
+      }
+
+      return { userMessage, tasks: allTasks };
+    }
+
+    if (req.mode === 'arena' || req.mode === 'broadcast') {
+      const activePool =
+        mentionedIds.length > 0
+          ? enabledPool.filter((a) => mentionedIds.includes(a.id))
+          : enabledPool.filter(
+              (a) =>
+                !req.selectedWorkerIds ||
+                req.selectedWorkerIds.length === 0 ||
+                req.selectedWorkerIds.includes(a.id)
+            );
+
       if (activePool.length === 0) {
-        const sysMsg = this.appendSystemMessage(
+        this.appendSystemMessage(
           conv.id,
           'Toplu görev için aktif ve kurulu en az bir AI ajanı etkinleştirilmelidir.'
         );
-        void sysMsg;
         return { userMessage, tasks: [] };
       }
 
       const batchId = crypto.randomUUID();
       if (req.mode === 'broadcast' && req.batchTasks && req.batchTasks.length > 0) {
-        // Fan-out task list across active workers
         const promises = req.batchTasks.map((subPrompt, i) => {
           const worker = activePool[i % activePool.length];
           return this.runSingleTask({
@@ -339,6 +588,7 @@ export class XCodeEngine extends EventEmitter {
             batchId,
             agentId: worker.id,
             model: worker.selectedModel,
+            effort: worker.selectedEffort,
             prompt: subPrompt,
             kind: 'broadcast',
             isolationMode: 'worktree',
@@ -349,7 +599,6 @@ export class XCodeEngine extends EventEmitter {
         return { userMessage, tasks };
       }
 
-      // Arena / Broadcast same prompt to all selected active agents in parallel isolated worktrees
       const promises = activePool.map((worker) =>
         this.runSingleTask({
           conversationId: conv.id,
@@ -357,7 +606,8 @@ export class XCodeEngine extends EventEmitter {
           batchId,
           agentId: worker.id,
           model: worker.selectedModel,
-          prompt: req.prompt,
+          effort: worker.selectedEffort,
+          prompt: enrichedPrompt,
           kind: req.mode === 'arena' ? 'arena' : 'broadcast',
           isolationMode: 'worktree',
           approvalMode: req.approvalMode
@@ -371,7 +621,11 @@ export class XCodeEngine extends EventEmitter {
     const workers = this.getEnabledWorkers(req.chiefAgentId).filter(
       (w) =>
         w.role !== 'reviewer' &&
-        (!req.selectedWorkerIds || req.selectedWorkerIds.length === 0 || req.selectedWorkerIds.includes(w.id))
+        (mentionedIds.length > 0
+          ? mentionedIds.includes(w.id)
+          : !req.selectedWorkerIds ||
+            req.selectedWorkerIds.length === 0 ||
+            req.selectedWorkerIds.includes(w.id))
     );
 
     const workerSummary =
@@ -379,7 +633,7 @@ export class XCodeEngine extends EventEmitter {
         ? workers
             .map(
               (w) =>
-                `- agentId: "${w.id}" (${w.name}, protokol: ${w.preferredProtocol.toUpperCase()}, model: ${w.selectedModel}, rol: ${w.role})`
+                `- agentId: "${w.id}" (${w.name}, protokol: ${w.preferredProtocol.toUpperCase()}, model: ${w.selectedModel}, uzmanlıklar: [${w.specialties.join(', ') || 'Genel'}], rol: ${w.role})`
             )
             .join('\n')
         : '(Şu an başka aktif yardımcı ajan yok — görevi doğrudan kendin tamamla.)';
@@ -393,16 +647,16 @@ export class XCodeEngine extends EventEmitter {
     const chiefPrompt = [
       'Sen X-code Orkestra Şefi (Conductor) olarak görev yapıyorsun.',
       `Çalışma Dizini: ${project.path}`,
-      'Aktif Yardımcı AI Ajanları:',
+      'Aktif Yardımcı AI Ajanları ve Uzmanlık Alanları:',
       workerSummary,
       notesBlock,
-      'Eğer işi yardımcı ajanlara bölmek istiyorsan, cevabında aşağıdaki JSON blok formatını kullanabilirsin (X-code bunları izole git worktree + bwrap sandbox içinde paralel çalıştırır):',
+      'Eğer işi yardımcı ajanların uzmanlıklarına göre bölmek istiyorsan, cevabında aşağıdaki JSON blok formatını kullanabilirsin (X-code bunları izole git worktree + bwrap sandbox içinde paralel çalıştırır):',
       '```xcode-delegate',
       '[{"agentId": "devin", "prompt": "Alt görev açıklaması"}]',
       '```',
       'Eğer görev tek seferde doğrudan yanıtlanabilecek veya çözülebilecek bir şeyse doğrudan yanıtla.',
       '',
-      `Kullanıcı İsteği:\n${req.prompt}`
+      `Kullanıcı İsteği:\n${enrichedPrompt}`
     ].join('\n');
 
     const chiefTask = await this.runSingleTask({
@@ -428,7 +682,7 @@ export class XCodeEngine extends EventEmitter {
       if (validDelegations.length > 0) {
         this.appendSystemMessage(
           conv.id,
-          `Orkestra Şefi ${validDelegations.length} alt görevi paralel işçi ajanlara dağıttı.`
+          `Orkestra Şefi ${validDelegations.length} alt görevi uzman işçi ajanlara paralel dağıttı.`
         );
         const results = await Promise.all(
           validDelegations.map((d) =>
@@ -450,6 +704,48 @@ export class XCodeEngine extends EventEmitter {
     }
 
     return { userMessage, tasks: [chiefTask, ...delegatedTasks] };
+  }
+
+  async synthesizeArenaBatch(batchId: string, chiefAgentId: string): Promise<TaskRecord> {
+    const batchTasks = this.store.listTasks().filter((t) => t.batchId === batchId);
+    if (batchTasks.length === 0) throw new Error('Arena grubu bulunamadı.');
+
+    const first = batchTasks[0];
+    const project = this.store.getProject(first.projectId);
+    if (!project) throw new Error('Proje bulunamadı.');
+
+    const candidateSummary = batchTasks
+      .map(
+        (t) =>
+          `## Aday: ${t.agentName} (${t.model}) — Durum: ${t.status}, Dosyalar: [${t.filesChanged.join(', ')}]\n` +
+          `### Açıklama:\n${(t.outputText || '').slice(0, 3500)}\n` +
+          (t.diff ? `### Diff:\n\`\`\`diff\n${t.diff.slice(0, 8000)}\n\`\`\`` : '')
+      )
+      .join('\n\n---\n\n');
+
+    const synthPrompt = [
+      'Sen Orkestra Şefisin. Aşağıda birden fazla AI ajanının Paralel Arena içinde aynı görev için ürettiği çözümler ve diff yamaları var.',
+      'Tüm adayların en güçlü, en temiz ve en güvenli kısımlarını tek bir tutarlı hibrit çözümde birleştir ve doğrudan çalışma dizinine uygula.',
+      '',
+      `Orijinal Görev:\n${first.prompt}`,
+      '',
+      candidateSummary
+    ].join('\n');
+
+    this.appendSystemMessage(
+      first.conversationId,
+      `Orkestra Şefi (${this.getAgent(chiefAgentId)?.name ?? chiefAgentId}) ${batchTasks.length} Arena sonucundan hibrit en iyi çözümü sentezliyor...`
+    );
+
+    return this.runSingleTask({
+      conversationId: first.conversationId,
+      project,
+      agentId: chiefAgentId,
+      prompt: synthPrompt,
+      kind: 'chief',
+      isolationMode: 'worktree',
+      approvalMode: 'safe'
+    });
   }
 
   private appendSystemMessage(conversationId: string, content: string): MessageRecord {

@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { isBwrapAvailable, XCodeEngine } from '@x-code/core';
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron';
+import { AutomationScheduler, isBwrapAvailable, XCodeEngine } from '@x-code/core';
 import type {
   AgentStreamEvent,
   AgentUpdatePatch,
@@ -12,6 +12,7 @@ import type {
   SendPromptRequest
 } from '@x-code/shared';
 import type { InstallTarget } from '@x-code/agents';
+import { TerminalRunner } from './terminal.js';
 import { AppUpdaterController } from './updater.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -19,6 +20,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let mainWindow: BrowserWindow | null = null;
 let engine: XCodeEngine;
 let updater: AppUpdaterController;
+let scheduler: AutomationScheduler;
+let terminalRunner: TerminalRunner;
 
 function broadcastEvent(event: AgentStreamEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -103,6 +106,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('projects:list', () => engine.listProjects());
   ipcMain.handle('projects:add', (_e, dirPath: string) => engine.addProject(dirPath));
   ipcMain.handle('projects:delete', (_e, id: string) => engine.deleteProject(id));
+  ipcMain.handle('projects:listFiles', (_e, projectId: string) => engine.listProjectFiles(projectId));
   ipcMain.handle('projects:pick', async () => {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
@@ -111,6 +115,18 @@ function registerIpcHandlers(): void {
     });
     if (res.canceled || res.filePaths.length === 0) return null;
     return engine.addProject(res.filePaths[0]);
+  });
+  ipcMain.handle('projects:pickImages', async () => {
+    if (!mainWindow) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Görsel / Referans Dosya Ekle',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: 'Görseller', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'] },
+        { name: 'Tüm Dosyalar', extensions: ['*'] }
+      ]
+    });
+    return res.canceled ? [] : res.filePaths;
   });
 
   // Conversations & Prompt
@@ -134,6 +150,19 @@ function registerIpcHandlers(): void {
     engine.reviseTask(taskId, instructions)
   );
   ipcMain.handle('tasks:overlaps', (_e, projectId: string) => engine.detectFileOverlaps(projectId));
+  ipcMain.handle('tasks:synthesizeArena', (_e, batchId: string, chiefAgentId: string) =>
+    engine.synthesizeArenaBatch(batchId, chiefAgentId)
+  );
+
+  // Built-in Terminal / Auth Runner
+  ipcMain.handle('terminal:run', (_e, command: string, projectId?: string) => {
+    const project = projectId ? engine.listProjects().find((p) => p.id === projectId) : undefined;
+    const cwd = project?.path ?? process.cwd();
+    return terminalRunner.run(command, cwd);
+  });
+  ipcMain.handle('terminal:stop', () => {
+    terminalRunner.stop();
+  });
 
   // Automations
   ipcMain.handle('automations:list', (_e, projectId?: string) => engine.listAutomations(projectId));
@@ -200,6 +229,62 @@ app.whenReady().then(async () => {
     });
   });
 
+  terminalRunner = new TerminalRunner((chunk, done) => {
+    broadcastEvent({
+      type: 'terminal_output',
+      text: chunk,
+      payload: { done: Boolean(done) },
+      timestamp: new Date().toISOString()
+    });
+  });
+
+  scheduler = new AutomationScheduler(
+    () => engine.listAutomations(),
+    async (auto) => {
+      try {
+        const conv = engine.createConversation({
+          projectId: auto.projectId,
+          title: `[Cron] ${auto.name}`,
+          mode: auto.mode,
+          chiefAgentId: auto.chiefAgentId
+        });
+        await engine.sendPrompt({
+          conversationId: conv.id,
+          prompt: auto.prompt,
+          mode: auto.mode,
+          chiefAgentId: auto.chiefAgentId,
+          selectedWorkerIds: auto.workerAgentIds,
+          isolationMode: 'worktree',
+          approvalMode: 'safe'
+        });
+        engine.saveAutomation({
+          ...auto,
+          lastRunAt: new Date().toISOString(),
+          lastStatus: 'completed'
+        });
+        broadcastEvent({
+          type: 'automation_triggered',
+          conversationId: conv.id,
+          text: `Otomasyon tamamlandı: ${auto.name}`,
+          timestamp: new Date().toISOString()
+        });
+        if (Notification.isSupported()) {
+          new Notification({
+            title: `X-code Otomasyon: ${auto.name}`,
+            body: 'Zamanlanmış çoklu AI görevi tamamlandı.'
+          }).show();
+        }
+      } catch (err) {
+        engine.saveAutomation({
+          ...auto,
+          lastRunAt: new Date().toISOString(),
+          lastStatus: `error: ${err instanceof Error ? err.message : String(err)}`
+        });
+      }
+    }
+  );
+  scheduler.start();
+
   registerIpcHandlers();
   createWindow();
 
@@ -215,6 +300,8 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
+  scheduler?.stop();
+  terminalRunner?.stop();
   engine?.close();
   if (process.platform !== 'darwin') app.quit();
 });

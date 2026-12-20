@@ -11,7 +11,14 @@ import {
   Terminal,
   Wrench
 } from 'lucide-react';
-import type { AgentRecord, AgentRole, AgentUpdatePatch, ProtocolType, ReasoningEffort } from '@x-code/shared';
+import {
+  SPECIALTY_PRESETS,
+  type AgentRecord,
+  type AgentRole,
+  type AgentUpdatePatch,
+  type ProtocolType,
+  type ReasoningEffort
+} from '@x-code/shared';
 
 interface AgentsViewProps {
   agents: AgentRecord[];
@@ -255,6 +262,35 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                   <p className="text-[11.5px] text-zinc-400 bg-white/[0.03] border border-white/[0.05] rounded-lg px-2.5 py-1.5 mt-2.5">
                     {agent.statusNote}
                   </p>
+                )}
+
+                {/* Agent Specialty Tags (used by Conductor for smart task routing) */}
+                {isInstalled && (
+                  <div className="mt-2.5 flex flex-wrap gap-1">
+                    {SPECIALTY_PRESETS.map((tag) => {
+                      const active = (agent.specialties ?? []).includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          disabled={!agent.enabled}
+                          onClick={() => {
+                            const current = agent.specialties ?? [];
+                            const next = active
+                              ? current.filter((t) => t !== tag)
+                              : [...current, tag];
+                            void onConfig(agent.id, { specialties: next });
+                          }}
+                          className={`text-[10.5px] px-1.5 py-0.5 rounded border transition-colors disabled:opacity-40 ${
+                            active
+                              ? 'bg-[#258cf4]/18 border-[#258cf4]/40 text-sky-200'
+                              : 'bg-white/[0.02] border-white/[0.06] text-zinc-500 hover:text-zinc-300'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
 

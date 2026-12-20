@@ -19,12 +19,27 @@ const execFileAsync = promisify(execFile);
 
 const modelCache = new Map<string, AgentModelOption[]>();
 
+const DEFAULT_SPECIALTIES: Record<string, string[]> = {
+  antigravity: ['Mimari', 'Frontend / UI', 'Güvenlik'],
+  codex: ['Backend / API', 'Refactor', 'Hata Ayıklama'],
+  devin: ['Hata Ayıklama', 'DevOps / CI', 'Backend / API'],
+  opencode: ['Test & QA', 'Refactor'],
+  kilo: ['Frontend / UI', 'Test & QA'],
+  claude: ['Frontend / UI', 'Mimari', 'Güvenlik'],
+  freebuff: ['Refactor', 'Test & QA'],
+  gemini: ['Mimari', 'Güvenlik'],
+  cursor: ['Frontend / UI', 'Refactor'],
+  aider: ['Refactor', 'Hata Ayıklama'],
+  goose: ['DevOps / CI', 'Backend / API']
+};
+
 export interface StoredAgentPrefs {
   enabled?: boolean;
   role?: AgentRecord['role'];
   preferredProtocol?: ProtocolType;
   selectedModel?: string;
   selectedEffort?: ReasoningEffort;
+  specialties?: string[];
   fallbackPriority?: number;
 }
 
@@ -264,6 +279,7 @@ async function discoverSingleAgent(
     selectedModel,
     selectedEffort,
     supportsEffort: agentSupportsEffort(entry.id),
+    specialties: prefs?.specialties ?? entry.defaultSpecialties ?? DEFAULT_SPECIALTIES[entry.id] ?? [],
     fallbackPriority: prefs?.fallbackPriority ?? index + 1,
     installSpec: entry.installSpec,
     guiDetectedOnly: guiOnlyFound && !cliBinaryPath,

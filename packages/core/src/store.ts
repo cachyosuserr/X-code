@@ -108,6 +108,7 @@ export class XCodeStore {
         preferred_protocol TEXT,
         selected_model TEXT,
         selected_effort TEXT,
+        specialties_json TEXT,
         fallback_priority INTEGER
       );
 
@@ -141,9 +142,14 @@ export class XCodeStore {
       );
     `);
 
-    // Safe forward migration for existing v2 SQLite databases
+    // Safe forward migrations for existing v2 SQLite databases
     try {
       this.db.exec('ALTER TABLE agent_prefs ADD COLUMN selected_effort TEXT;');
+    } catch {
+      // column already exists
+    }
+    try {
+      this.db.exec('ALTER TABLE agent_prefs ADD COLUMN specialties_json TEXT;');
     } catch {
       // column already exists
     }
@@ -185,6 +191,10 @@ export class XCodeStore {
         preferredProtocol: (r.preferred_protocol as StoredAgentPrefs['preferredProtocol']) ?? undefined,
         selectedModel: (r.selected_model as string | null) ?? undefined,
         selectedEffort: (r.selected_effort as StoredAgentPrefs['selectedEffort']) ?? undefined,
+        specialties:
+          typeof r.specialties_json === 'string' && r.specialties_json
+            ? (JSON.parse(r.specialties_json) as string[])
+            : undefined,
         fallbackPriority: typeof r.fallback_priority === 'number' ? r.fallback_priority : undefined
       };
     }
@@ -200,19 +210,21 @@ export class XCodeStore {
         patch.preferredProtocol !== undefined ? patch.preferredProtocol : existing.preferredProtocol,
       selectedModel: patch.selectedModel !== undefined ? patch.selectedModel : existing.selectedModel,
       selectedEffort: patch.selectedEffort !== undefined ? patch.selectedEffort : existing.selectedEffort,
+      specialties: patch.specialties !== undefined ? patch.specialties : existing.specialties,
       fallbackPriority:
         patch.fallbackPriority !== undefined ? patch.fallbackPriority : existing.fallbackPriority
     };
     this.db
       .prepare(
-        `INSERT INTO agent_prefs (agent_id, enabled, role, preferred_protocol, selected_model, selected_effort, fallback_priority)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agent_prefs (agent_id, enabled, role, preferred_protocol, selected_model, selected_effort, specialties_json, fallback_priority)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            enabled = excluded.enabled,
            role = excluded.role,
            preferred_protocol = excluded.preferred_protocol,
            selected_model = excluded.selected_model,
            selected_effort = excluded.selected_effort,
+           specialties_json = excluded.specialties_json,
            fallback_priority = excluded.fallback_priority`
       )
       .run(
@@ -222,6 +234,7 @@ export class XCodeStore {
         next.preferredProtocol ?? null,
         next.selectedModel ?? null,
         next.selectedEffort ?? null,
+        next.specialties ? JSON.stringify(next.specialties) : null,
         next.fallbackPriority ?? null
       );
   }

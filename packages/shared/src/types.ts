@@ -13,7 +13,24 @@ export interface AgentModelOption {
 
 export type AgentRole = 'chief_worker' | 'worker' | 'reviewer' | 'disabled';
 
-export type OrchestrationMode = 'conductor' | 'broadcast' | 'arena' | 'direct';
+export type OrchestrationMode =
+  | 'conductor'
+  | 'council'
+  | 'pipeline'
+  | 'broadcast'
+  | 'arena'
+  | 'direct';
+
+export const SPECIALTY_PRESETS = [
+  'Mimari',
+  'Frontend / UI',
+  'Backend / API',
+  'Test & QA',
+  'Güvenlik',
+  'Refactor',
+  'Hata Ayıklama',
+  'DevOps / CI'
+] as const;
 
 export type IsolationMode = 'worktree' | 'local';
 
@@ -67,6 +84,7 @@ export interface AgentCatalogEntry {
   acpArgs?: string[];
   acpAdapterBin?: string;
   defaultModels: string[];
+  defaultSpecialties?: string[];
   supportsMcpConfig?: boolean;
   installSpec: AgentInstallSpec;
   accentColor: string;
@@ -94,6 +112,7 @@ export interface AgentRecord {
   selectedModel: string;
   selectedEffort: ReasoningEffort;
   supportsEffort: boolean;
+  specialties: string[];
   fallbackPriority: number;
   installSpec: AgentInstallSpec;
   guiDetectedOnly?: boolean;
@@ -226,7 +245,9 @@ export interface AgentStreamEvent {
     | 'message_added'
     | 'agents_updated'
     | 'install_log'
-    | 'app_update';
+    | 'app_update'
+    | 'terminal_output'
+    | 'automation_triggered';
   conversationId?: string;
   taskId?: string;
   agentId?: string;
@@ -248,6 +269,8 @@ export interface SendPromptRequest {
   isolationMode: IsolationMode;
   approvalMode: ApprovalMode;
   batchTasks?: string[];
+  attachedFiles?: string[];
+  attachedImages?: string[];
 }
 
 export interface AgentUpdatePatch {
@@ -256,5 +279,6 @@ export interface AgentUpdatePatch {
   preferredProtocol?: ProtocolType;
   selectedModel?: string;
   selectedEffort?: ReasoningEffort;
+  specialties?: string[];
   fallbackPriority?: number;
 }

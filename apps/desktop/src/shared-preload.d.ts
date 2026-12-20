@@ -43,6 +43,8 @@ export interface XCodeBridgeApi {
   pickAndAddProject: () => Promise<ProjectRecord | null>;
   addProject: (dirPath: string) => Promise<ProjectRecord>;
   deleteProject: (id: string) => Promise<void>;
+  listProjectFiles: (projectId: string) => Promise<string[]>;
+  pickImages: () => Promise<string[]>;
 
   listConversations: (projectId?: string) => Promise<ConversationRecord[]>;
   createConversation: (opts: {
@@ -65,6 +67,10 @@ export interface XCodeBridgeApi {
   reviewTask: (taskId: string, reviewerAgentId: string) => Promise<TaskRecord>;
   reviseTask: (taskId: string, instructions: string) => Promise<TaskRecord>;
   detectOverlaps: (projectId: string) => Promise<Array<{ file: string; taskIds: string[] }>>;
+  synthesizeArena: (batchId: string, chiefAgentId: string) => Promise<TaskRecord>;
+
+  runTerminalCommand: (command: string, projectId?: string) => Promise<{ ok: boolean; error?: string }>;
+  stopTerminalCommand: () => Promise<void>;
 
   listAutomations: (projectId?: string) => Promise<AutomationRecord[]>;
   saveAutomation: (
