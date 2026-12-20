@@ -14,6 +14,7 @@ Kullanım:
   x-code                  Masaüstü uygulamasını başlatır
   x-code desktop          Masaüstü uygulamasını başlatır
   x-code discover         Cihazdaki tüm AI ajanlarını (ACP/CLI/MCP) güvenli şekilde listeler
+  x-code install <id> [cli|acp]  Belirli bir AI ajanının CLI veya ACP köprüsünü izole dizine kurar
   x-code mcp [--project]  Orkestra Şefi için MCP sunucusunu stdio üzerinden başlatır
   x-code toggle <id> <on|off>  Belirli bir AI ajanını etkinleştirir veya devre dışı bırakır
   x-code --help           Yardım metnini gösterir
@@ -61,6 +62,26 @@ async function main(): Promise<void> {
         `${a.id.padEnd(13)} | ${state.padEnd(28)} | Protokol: ${protos.padEnd(12)} | Sürüm: ${(a.version ?? '-').padEnd(12)} | ${a.binaryPath ?? ''}`
       );
     }
+    engine.close();
+    return;
+  }
+
+  if (cmd === 'install') {
+    const agentId = args[1];
+    const target = args[2] === 'acp' ? 'acp' : 'cli';
+    if (!agentId) {
+      console.error('Kullanım: x-code install <agentId> [cli|acp]');
+      process.exit(1);
+    }
+    engine.on('event', (ev) => {
+      if (ev.type === 'install_log' && ev.text) console.log(ev.text);
+    });
+    const res = await engine.installAgent(agentId, target);
+    if (!res.ok) {
+      console.error('Kurulum hatası:', res.error);
+      process.exit(1);
+    }
+    console.log(`${agentId} (${target.toUpperCase()}) kurulumu tamamlandı.`);
     engine.close();
     return;
   }

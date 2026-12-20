@@ -10,7 +10,7 @@ import {
   type AuthStatus,
   type ProtocolType
 } from '@x-code/shared';
-import { findExecutable } from './toolchain.js';
+import { findAllExecutables, findExecutable } from './toolchain.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -50,7 +50,7 @@ async function isGuiElectronBinary(binPath: string, guiMarkers?: string[]): Prom
 async function probeVersion(binPath: string, args: string[] = ['--version']): Promise<string | undefined> {
   try {
     const { stdout, stderr } = await execFileAsync(binPath, args, {
-      timeout: 2500,
+      timeout: 4500,
       maxBuffer: 256 * 1024,
       env: { ...process.env, NO_COLOR: '1', CI: '1' }
     });
@@ -102,8 +102,28 @@ async function probePassiveAuth(agentId: string): Promise<AuthStatus> {
       ]))
         ? 'authenticated'
         : 'unknown';
+    case 'kilo':
+      return (await checkExists([
+        path.join(home, '.config', 'kilo'),
+        path.join(home, '.local', 'share', 'kilo')
+      ]))
+        ? 'authenticated'
+        : 'unknown';
     case 'codex':
-      return process.env.OPENAI_API_KEY || (await checkExists([path.join(home, '.codex')]))
+      return process.env.OPENAI_API_KEY ||
+        (await checkExists([path.join(home, '.codex'), path.join(home, '.config', 'Codex')]))
+        ? 'authenticated'
+        : 'unknown';
+    case 'freebuff':
+      return (await checkExists([
+        path.join(home, '.config', 'Freebuff'),
+        path.join(home, '.config', 'freebuff-desktop'),
+        path.join(home, '.freebuff')
+      ]))
+        ? 'authenticated'
+        : 'unknown';
+    case 'cursor':
+      return (await checkExists([path.join(home, '.cursor'), path.join(home, '.config', 'Cursor')]))
         ? 'authenticated'
         : 'unknown';
     case 'gemini':
@@ -123,10 +143,27 @@ async function discoverSingleAgent(
   let cliBinaryPath: string | undefined;
   let guiOnlyFound = false;
 
+  // 1. Check all matching binaries across PATH & isolated toolchain dir
+  const candidates: string[] = [];
   for (const name of entry.binaryNames) {
-    const found = await findExecutable(name);
-    if (!found) continue;
-    const isGui = await isGuiElectronBinary(found, entry.guiMarkers);
+    const matches = await findAllExecutables(name);
+    candidates.push(...matches);
+  }
+
+  // 2. Also probe bundled desktop-app CLI paths (e.g. /usr/lib/chatgpt/resources/codex)
+  for (const extraPath of entry.extraBinaryPaths ?? []) {
+    try {
+      await fs.access(extraPath, fs.constants.X_OK);
+      const st = await fs.stat(extraPath);
+      if (st.isFile()) candidates.push(extraPath);
+    } catch {
+      // not present
+    }
+  }
+
+  for (const found of candidates) {
+    const isBundledCli = (entry.extraBinaryPaths ?? []).includes(found);
+    const isGui = !isBundledCli && (await isGuiElectronBinary(found, entry.guiMarkers));
     if (isGui) {
       guiOnlyFound = true;
       continue;

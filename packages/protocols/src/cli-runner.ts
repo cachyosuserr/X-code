@@ -41,13 +41,31 @@ function buildCliCommand(req: ProtocolExecutionRequest): { command: string; args
       if (model) args.push('--model', model);
       return { command: bin, args, isStreamJson: false };
     }
+    case 'kilo': {
+      const args = ['run', req.prompt];
+      if (model) args.push('--model', model);
+      return { command: bin, args, isStreamJson: false };
+    }
     case 'freebuff': {
       const args = [req.prompt];
       if (model) args.push('--agent', model);
       return { command: bin, args, isStreamJson: false };
     }
     case 'codex': {
-      const args = ['exec', '--json', req.prompt];
+      const args = ['exec', '--json'];
+      if (model) args.push('-m', model);
+      if (req.approvalMode === 'plan') {
+        args.push('-s', 'read-only');
+      } else if (req.approvalMode === 'turbo') {
+        args.push('--dangerously-bypass-approvals-and-sandbox');
+      } else {
+        args.push('-s', 'workspace-write');
+      }
+      args.push(req.prompt);
+      return { command: bin, args, isStreamJson: true };
+    }
+    case 'cursor': {
+      const args = ['-p', req.prompt, '--output-format', 'stream-json'];
       if (model) args.push('--model', model);
       return { command: bin, args, isStreamJson: true };
     }
@@ -92,6 +110,14 @@ function extractStreamJsonChunk(obj: Record<string, unknown>): { text?: string; 
         }
       }
       return { text: texts.join(''), toolName };
+    }
+  }
+
+  if (type === 'item.completed' && obj.item && typeof obj.item === 'object') {
+    const item = obj.item as Record<string, unknown>;
+    if (typeof item.text === 'string') return { text: item.text };
+    if (item.type === 'command_execution' && typeof item.command === 'string') {
+      return { toolName: item.command };
     }
   }
 

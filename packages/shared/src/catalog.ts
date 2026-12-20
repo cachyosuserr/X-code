@@ -7,6 +7,7 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
     vendor: 'Google DeepMind',
     description: 'Google Antigravity CLI (`agy`) — stream-json çok turlu akış, planlama ve MCP Şef orkestrasyonu.',
     binaryNames: ['agy'],
+    extraBinaryPaths: ['/usr/bin/agy', '/opt/Antigravity/bin/agy'],
     supportedProtocols: ['cli', 'mcp'],
     defaultProtocol: 'cli',
     defaultModels: ['auto', 'gemini-pro', 'gemini-flash'],
@@ -16,6 +17,34 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
       kind: 'info_only',
       docsUrl: 'https://antigravity.google',
       notes: 'Resmi Antigravity masaüstü/CLI paketi ile kurulur (`/usr/bin/agy`).'
+    }
+  },
+  {
+    id: 'codex',
+    name: 'ChatGPT Codex',
+    vendor: 'OpenAI',
+    description: 'OpenAI Codex CLI (standalone veya ChatGPT Desktop içindeki yerleşik `codex`) + `@zed-industries/codex-acp` desteği.',
+    binaryNames: ['codex'],
+    extraBinaryPaths: [
+      '/usr/lib/chatgpt/resources/codex',
+      '/opt/chatgpt/resources/codex',
+      '/opt/ChatGPT/resources/codex',
+      '/usr/lib/codex/codex'
+    ],
+    supportedProtocols: ['acp', 'cli', 'mcp'],
+    defaultProtocol: 'acp',
+    acpAdapterBin: 'codex-acp',
+    defaultModels: ['default', 'gpt-5-codex', 'o4-mini', 'o3'],
+    supportsMcpConfig: true,
+    accentColor: '#06b6d4',
+    installSpec: {
+      kind: 'npm_local',
+      packageName: '@openai/codex',
+      binName: 'codex',
+      acpPackageName: '@zed-industries/codex-acp',
+      acpBinName: 'codex-acp',
+      docsUrl: 'https://github.com/openai/codex',
+      notes: 'ChatGPT Desktop içindeki yerleşik Codex otomatik bulunur; ayrıca tek tıkla ACP köprüsü (`codex-acp`) kurulabilir.'
     }
   },
   {
@@ -59,6 +88,26 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
     }
   },
   {
+    id: 'kilo',
+    name: 'Kilo Code',
+    vendor: 'Kilo',
+    description: 'Kilo CLI — yerleşik `kilo acp` (Agent Client Protocol), `kilo run` ve MCP sunucu desteği.',
+    binaryNames: ['kilo', 'kilocode'],
+    supportedProtocols: ['acp', 'cli', 'mcp'],
+    defaultProtocol: 'acp',
+    acpArgs: ['acp'],
+    defaultModels: ['default', 'anthropic/claude-sonnet-4-5', 'openai/gpt-5'],
+    supportsMcpConfig: true,
+    accentColor: '#eab308',
+    installSpec: {
+      kind: 'command',
+      installCommand: 'npm install -g @kilocode/cli',
+      updateCommand: 'kilo upgrade',
+      docsUrl: 'https://kilocode.ai',
+      notes: 'Yerleşik `kilo acp` protokolü ile doğrudan bağlanır.'
+    }
+  },
+  {
     id: 'claude',
     name: 'Claude Code',
     vendor: 'Anthropic',
@@ -82,11 +131,11 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
   },
   {
     id: 'freebuff',
-    name: 'Freebuff / Codebuff',
-    vendor: 'Codebuff',
-    description: 'Freebuff masaüstü tespiti + başsız `codebuff` CLI sürümü ile güvenli otomasyon.',
-    binaryNames: ['codebuff', 'freebuff'],
-    guiMarkers: ['freebuff-desktop', 'electron', 'Freebuff/freebuff'],
+    name: 'Freebuff',
+    vendor: 'Codebuff / Freebuff',
+    description: 'Freebuff CLI (`npm: freebuff`) — başsız terminal kodlama ajanı (Freebuff Desktop GUI ile çakışmadan izole çalışır).',
+    binaryNames: ['freebuff'],
+    guiMarkers: ['freebuff-desktop', 'Freebuff/freebuff'],
     supportedProtocols: ['cli', 'mcp'],
     defaultProtocol: 'cli',
     defaultModels: ['default', 'max', 'lite'],
@@ -94,32 +143,10 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
     accentColor: '#ec4899',
     installSpec: {
       kind: 'npm_local',
-      packageName: 'codebuff',
-      binName: 'codebuff',
-      docsUrl: 'https://www.codebuff.com',
-      notes: 'Cihazda yalnızca Freebuff Desktop GUI varsa, başsız `codebuff` CLI izole araç dizinine kurulur.'
-    }
-  },
-  {
-    id: 'codex',
-    name: 'Codex CLI',
-    vendor: 'OpenAI',
-    description: 'OpenAI Codex CLI + `@zed-industries/codex-acp` ACP köprüsü ve JSON çıktı modu.',
-    binaryNames: ['codex'],
-    supportedProtocols: ['acp', 'cli', 'mcp'],
-    defaultProtocol: 'acp',
-    acpAdapterBin: 'codex-acp',
-    defaultModels: ['o4-mini', 'gpt-5-codex', 'o3'],
-    supportsMcpConfig: true,
-    accentColor: '#06b6d4',
-    installSpec: {
-      kind: 'npm_local',
-      packageName: '@openai/codex',
-      binName: 'codex',
-      acpPackageName: '@zed-industries/codex-acp',
-      acpBinName: 'codex-acp',
-      docsUrl: 'https://github.com/openai/codex',
-      notes: 'Codex CLI ve ACP adaptörü tek tıkla izole dizine kurulur.'
+      packageName: 'freebuff',
+      binName: 'freebuff',
+      docsUrl: 'https://freebuff.com',
+      notes: 'Cihazda yalnızca Freebuff Desktop GUI varsa, resmi başsız `freebuff` CLI izole araç dizinine kurulur.'
     }
   },
   {
@@ -140,6 +167,25 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
       binName: 'gemini',
       docsUrl: 'https://github.com/google-gemini/gemini-cli',
       notes: 'Node.js tabanlı açık kaynak Gemini CLI.'
+    }
+  },
+  {
+    id: 'cursor',
+    name: 'Cursor Agent',
+    vendor: 'Cursor',
+    description: 'Cursor Agent CLI (`cursor-agent`) — başsız terminal kodlama ve düzenleme ajanı.',
+    binaryNames: ['cursor-agent'],
+    supportedProtocols: ['cli', 'mcp'],
+    defaultProtocol: 'cli',
+    defaultModels: ['auto', 'sonnet', 'gpt-5'],
+    supportsMcpConfig: true,
+    accentColor: '#14b8a6',
+    installSpec: {
+      kind: 'command',
+      installCommand: 'curl https://cursor.com/install -fsS | bash',
+      updateCommand: 'cursor-agent update',
+      docsUrl: 'https://cursor.com/cli',
+      notes: 'Resmi Cursor Agent CLI kurulumu.'
     }
   },
   {

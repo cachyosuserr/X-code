@@ -34,17 +34,30 @@ export function getSearchDirs(): string[] {
   return Array.from(unique);
 }
 
-export async function findExecutable(binaryName: string): Promise<string | undefined> {
+export async function findAllExecutables(binaryName: string): Promise<string[]> {
   const dirs = getSearchDirs();
+  const matches: string[] = [];
+  const seen = new Set<string>();
   for (const dir of dirs) {
     const candidate = path.join(dir, binaryName);
     try {
       await fs.access(candidate, fs.constants.X_OK);
       const stat = await fs.stat(candidate);
-      if (stat.isFile()) return candidate;
+      if (stat.isFile()) {
+        const real = await fs.realpath(candidate).catch(() => candidate);
+        if (!seen.has(real)) {
+          seen.add(real);
+          matches.push(candidate);
+        }
+      }
     } catch {
       // keep scanning
     }
   }
-  return undefined;
+  return matches;
+}
+
+export async function findExecutable(binaryName: string): Promise<string | undefined> {
+  const all = await findAllExecutables(binaryName);
+  return all[0];
 }

@@ -49,6 +49,7 @@ export interface AgentCatalogEntry {
   vendor: string;
   description: string;
   binaryNames: string[];
+  extraBinaryPaths?: string[];
   guiMarkers?: string[];
   supportedProtocols: ProtocolType[];
   defaultProtocol: ProtocolType;
