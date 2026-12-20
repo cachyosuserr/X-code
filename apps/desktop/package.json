@@ -37,6 +37,7 @@
   "build": {
     "appId": "io.github.cachyosuserr.xcode",
     "productName": "X-code",
+    "executableName": "x-code",
     "electronVersion": "36.9.5",
     "publish": [
       {
@@ -55,7 +56,8 @@
         "deb"
       ],
       "category": "Development",
-      "maintainer": "cachyosuserr"
+      "maintainer": "cachyosuserr",
+      "synopsis": "Multi-AI Agent Orchestration IDE"
     },
     "directories": {
       "output": "../../release"
