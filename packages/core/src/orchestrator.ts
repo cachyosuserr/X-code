@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   checkAgentVersions,
   discoverAllAgents,
@@ -167,6 +169,26 @@ function extractMentionedAgentIds(prompt: string, availableIds: string[]): strin
     if (re.test(lower)) found.push(id);
   }
   return found;
+}
+
+async function resolveXCodeMcpCommand(projectPath: string): Promise<{
+  command: string;
+  args: string[];
+}> {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const localCli = path.resolve(here, '../../../apps/cli/dist/cli.js');
+  try {
+    await fs.access(localCli);
+    return {
+      command: process.execPath,
+      args: [localCli, 'mcp', '--project', projectPath]
+    };
+  } catch {
+    return {
+      command: 'x-code',
+      args: ['mcp', '--project', projectPath]
+    };
+  }
 }
 
 export class XCodeEngine extends EventEmitter {
@@ -361,6 +383,28 @@ export class XCodeEngine extends EventEmitter {
     this.store.deleteAutomation(id);
   }
 
+  // --- Shared Project Memory (Notes) ---
+  listNotes(projectId: string): ProjectNote[] {
+    return this.store.listNotes(projectId);
+  }
+
+  saveNote(projectId: string, key: string, content: string, authorAgentId = 'user'): ProjectNote {
+    const note: ProjectNote = {
+      id: crypto.randomUUID(),
+      projectId,
+      authorAgentId,
+      key: key.trim(),
+      content: content.trim(),
+      createdAt: new Date().toISOString()
+    };
+    this.store.saveNote(note);
+    return note;
+  }
+
+  deleteNote(id: string): void {
+    this.store.deleteNote(id);
+  }
+
   // --- Prompt Execution (Conductor / Broadcast / Arena / Direct) ---
   async sendPrompt(req: SendPromptRequest): Promise<{ userMessage: MessageRecord; tasks: TaskRecord[] }> {
     const conv = this.store.getConversation(req.conversationId);
@@ -397,12 +441,19 @@ export class XCodeEngine extends EventEmitter {
     this.store.addMessage(userMessage);
     this.emitEvent({ type: 'message_added', conversationId: conv.id, payload: userMessage });
 
-    const enrichedPrompt = await buildEnrichedPrompt(
+    const baseEnrichedPrompt = await buildEnrichedPrompt(
       project.path,
       req.prompt,
       req.attachedFiles,
       req.attachedImages
     );
+    const sharedNotes = this.store.listNotes(project.id);
+    const enrichedPrompt =
+      sharedNotes.length > 0
+        ? `${baseEnrichedPrompt}\n\nPaylaşımlı Proje Hafızası (Kurallar & Mimari Notlar):\n${sharedNotes
+            .map((n) => `- [${n.key}]: ${n.content}`)
+            .join('\n')}`
+        : baseEnrichedPrompt;
 
     const enabledPool = this.agents.filter(
       (a) => a.enabled && a.status === 'installed' && a.role !== 'disabled'
@@ -668,7 +719,8 @@ export class XCodeEngine extends EventEmitter {
       prompt: chiefPrompt,
       kind: 'chief',
       isolationMode: req.isolationMode,
-      approvalMode: req.approvalMode
+      approvalMode: req.approvalMode,
+      attachOrchestratorMcp: true
     });
 
     const delegations = parseDelegationDirectives(chiefTask.outputText);
@@ -775,6 +827,7 @@ export class XCodeEngine extends EventEmitter {
     existingWorktreePath?: string;
     existingBranchName?: string;
     readOnly?: boolean;
+    attachOrchestratorMcp?: boolean;
   }): Promise<TaskRecord> {
     const agent = this.getAgent(opts.agentId);
     if (!agent || !agent.enabled || agent.status !== 'installed') {
@@ -822,8 +875,38 @@ export class XCodeEngine extends EventEmitter {
     const controller = new AbortController();
     this.activeControllers.set(taskId, controller);
 
-    const useBwrap = settings.enableSandbox && (await isBwrapAvailable());
+    const useBwrap = settings.enableSandbox && !opts.attachOrchestratorMcp && (await isBwrapAvailable());
     const sensitiveFiles = useBwrap ? await findSensitiveFiles(worktreePath) : [];
+
+    let mcpServers: ProtocolExecutionRequest['mcpServers'];
+    let mcpConfigPath: string | undefined;
+    if (opts.attachOrchestratorMcp) {
+      const mcpCmd = await resolveXCodeMcpCommand(opts.project.path);
+      mcpServers = [
+        {
+          name: 'x-code-orchestrator',
+          command: mcpCmd.command,
+          args: mcpCmd.args
+        }
+      ];
+      mcpConfigPath = path.join(os.tmpdir(), `x-code-mcp-${taskId}.json`);
+      await fs.writeFile(
+        mcpConfigPath,
+        JSON.stringify(
+          {
+            mcpServers: {
+              'x-code-orchestrator': {
+                command: mcpCmd.command,
+                args: mcpCmd.args
+              }
+            }
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    }
 
     const execReq: ProtocolExecutionRequest = {
       agent,
@@ -832,6 +915,8 @@ export class XCodeEngine extends EventEmitter {
       model: task.model,
       effort: opts.effort ?? agent.selectedEffort,
       approvalMode: opts.readOnly ? 'plan' : opts.approvalMode,
+      mcpServers,
+      mcpConfigPath,
       idleTimeoutMs: settings.idleTimeoutSec * 1000,
       signal: controller.signal,
       wrapSpawn: useBwrap
@@ -878,6 +963,9 @@ export class XCodeEngine extends EventEmitter {
 
     let result = await executeWithProtocolNegotiation(execReq);
     this.activeControllers.delete(taskId);
+    if (mcpConfigPath) {
+      await fs.rm(mcpConfigPath, { force: true }).catch(() => undefined);
+    }
 
     // Rate-limit automatic fallback
     if (result.rateLimited && !controller.signal.aborted) {

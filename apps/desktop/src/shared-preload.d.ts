@@ -10,6 +10,7 @@ import type {
   ApprovalMode,
   MessageRecord,
   OrchestrationMode,
+  ProjectNote,
   ProjectRecord,
   SendPromptRequest,
   TaskRecord
@@ -71,6 +72,10 @@ export interface XCodeBridgeApi {
 
   runTerminalCommand: (command: string, projectId?: string) => Promise<{ ok: boolean; error?: string }>;
   stopTerminalCommand: () => Promise<void>;
+
+  listNotes: (projectId: string) => Promise<ProjectNote[]>;
+  saveNote: (projectId: string, key: string, content: string) => Promise<ProjectNote>;
+  deleteNote: (id: string) => Promise<void>;
 
   listAutomations: (projectId?: string) => Promise<AutomationRecord[]>;
   saveAutomation: (

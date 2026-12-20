@@ -518,6 +518,10 @@ export class XCodeStore {
       .run(note.id, note.projectId, note.authorAgentId, note.key, note.content, note.createdAt);
   }
 
+  deleteNote(id: string): void {
+    this.db.prepare('DELETE FROM project_notes WHERE id = ?').run(id);
+  }
+
   // --- Automations ---
   listAutomations(projectId?: string): AutomationRecord[] {
     const rows = (

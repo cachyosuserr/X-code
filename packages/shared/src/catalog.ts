@@ -23,7 +23,7 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
     id: 'codex',
     name: 'ChatGPT Codex',
     vendor: 'OpenAI',
-    description: 'OpenAI Codex CLI (standalone veya ChatGPT Desktop içindeki yerleşik `codex`) + `@zed-industries/codex-acp` desteği.',
+    description: 'OpenAI Codex CLI (standalone veya ChatGPT Desktop içindeki yerleşik `codex`) + `@agentclientprotocol/codex-acp` desteği.',
     binaryNames: ['codex'],
     extraBinaryPaths: [
       '/usr/lib/chatgpt/resources/codex',
@@ -41,7 +41,7 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
       kind: 'npm_local',
       packageName: '@openai/codex',
       binName: 'codex',
-      acpPackageName: '@zed-industries/codex-acp',
+      acpPackageName: '@agentclientprotocol/codex-acp',
       acpBinName: 'codex-acp',
       docsUrl: 'https://github.com/openai/codex',
       notes: 'ChatGPT Desktop içindeki yerleşik Codex otomatik bulunur; ayrıca tek tıkla ACP köprüsü (`codex-acp`) kurulabilir.'
@@ -111,7 +111,7 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
     id: 'claude',
     name: 'Claude Code',
     vendor: 'Anthropic',
-    description: 'Claude Code CLI + resmi `@zed-industries/claude-agent-acp` ACP köprüsü ve stream-json.',
+    description: 'Claude Code CLI + resmi `@agentclientprotocol/claude-agent-acp` ACP köprüsü ve stream-json.',
     binaryNames: ['claude'],
     supportedProtocols: ['acp', 'cli', 'mcp'],
     defaultProtocol: 'acp',
@@ -123,7 +123,7 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
       kind: 'npm_local',
       packageName: '@anthropic-ai/claude-code',
       binName: 'claude',
-      acpPackageName: '@zed-industries/claude-agent-acp',
+      acpPackageName: '@agentclientprotocol/claude-agent-acp',
       acpBinName: 'claude-agent-acp',
       docsUrl: 'https://docs.anthropic.com/en/docs/claude-code',
       notes: 'CLI mevcutsa tek tıkla yalnızca ACP köprüsü (`claude-agent-acp`) kurulabilir.'

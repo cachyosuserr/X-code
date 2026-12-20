@@ -1,8 +1,9 @@
 {
   "name": "@x-code/desktop",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "type": "module",
   "main": "./dist/main/index.js",
+  "author": "cachyosuserr",
   "description": "X-code v2 Desktop App — Multi-AI Agent Orchestration IDE",
   "scripts": {
     "build:main": "tsc -p tsconfig.main.json && cp src/main/preload.cjs dist/main/preload.cjs",
@@ -28,7 +29,7 @@
     "@types/react": "^19.1.4",
     "@types/react-dom": "^19.1.4",
     "@vitejs/plugin-react": "^4.4.1",
-    "electron": "^36.2.1",
+    "electron": "36.9.5",
     "electron-builder": "^26.0.12",
     "tailwindcss": "^4.1.6",
     "vite": "^6.3.5"
@@ -36,6 +37,7 @@
   "build": {
     "appId": "io.github.cachyosuserr.xcode",
     "productName": "X-code",
+    "electronVersion": "36.9.5",
     "publish": [
       {
         "provider": "github",

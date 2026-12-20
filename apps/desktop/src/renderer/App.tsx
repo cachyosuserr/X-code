@@ -24,6 +24,7 @@ import type {
   IsolationMode,
   MessageRecord,
   OrchestrationMode,
+  ProjectNote,
   ProjectRecord,
   ReasoningEffort,
   TaskRecord
@@ -72,6 +73,7 @@ export const App: React.FC = () => {
   const [installLogs, setInstallLogs] = useState<string[]>([]);
   const [liveEvents, setLiveEvents] = useState<Array<{ timestamp: string; label: string; detail: string }>>([]);
   const [projectFiles, setProjectFiles] = useState<string[]>([]);
+  const [notes, setNotes] = useState<ProjectNote[]>([]);
   const [overlaps, setOverlaps] = useState<Array<{ file: string; taskIds: string[] }>>([]);
   const [terminalOutput, setTerminalOutput] = useState('');
   const [terminalRunning, setTerminalRunning] = useState(false);
@@ -132,17 +134,19 @@ export const App: React.FC = () => {
     void boot();
   }, []);
 
-  // Load conversations & project files when project changes
+  // Load conversations, project files, notes & overlaps when project changes
   useEffect(() => {
     if (!activeProjectId) return;
     void Promise.all([
       window.xcodeApi.listConversations(activeProjectId),
       window.xcodeApi.listProjectFiles(activeProjectId),
-      window.xcodeApi.detectOverlaps(activeProjectId)
-    ]).then(([convs, files, ovs]) => {
+      window.xcodeApi.detectOverlaps(activeProjectId),
+      window.xcodeApi.listNotes(activeProjectId)
+    ]).then(([convs, files, ovs, noteList]) => {
       setConversations(convs);
       setProjectFiles(files);
       setOverlaps(ovs);
+      setNotes(noteList);
     });
   }, [activeProjectId]);
 
@@ -887,6 +891,16 @@ export const App: React.FC = () => {
             onSelectTask={setSelectedTaskId}
             agents={agents}
             liveEvents={liveEvents}
+            notes={notes}
+            onSaveNote={async (key, content) => {
+              if (!activeProjectId) return;
+              await window.xcodeApi.saveNote(activeProjectId, key, content);
+              setNotes(await window.xcodeApi.listNotes(activeProjectId));
+            }}
+            onDeleteNote={async (id) => {
+              await window.xcodeApi.deleteNote(id);
+              if (activeProjectId) setNotes(await window.xcodeApi.listNotes(activeProjectId));
+            }}
             terminalOutput={terminalOutput}
             terminalRunning={terminalRunning}
             onRunTerminal={async (cmd) => {

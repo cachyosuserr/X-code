@@ -47,6 +47,11 @@ contextBridge.exposeInMainWorld('xcodeApi', {
     ipcRenderer.invoke('terminal:run', command, projectId),
   stopTerminalCommand: () => ipcRenderer.invoke('terminal:stop'),
 
+  // Shared Project Memory
+  listNotes: (projectId) => ipcRenderer.invoke('notes:list', projectId),
+  saveNote: (projectId, key, content) => ipcRenderer.invoke('notes:save', projectId, key, content),
+  deleteNote: (id) => ipcRenderer.invoke('notes:delete', id),
+
   // Automations
   listAutomations: (projectId) => ipcRenderer.invoke('automations:list', projectId),
   saveAutomation: (auto) => ipcRenderer.invoke('automations:save', auto),

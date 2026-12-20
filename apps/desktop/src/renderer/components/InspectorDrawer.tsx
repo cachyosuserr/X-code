@@ -1,18 +1,20 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Check,
   Eye,
   FileDiff,
   GitMerge,
   Play,
+  Plus,
   RefreshCw,
   Square,
   Terminal,
   Trash2,
   X
 } from 'lucide-react';
-import type { AgentRecord, TaskRecord } from '@x-code/shared';
+import type { AgentRecord, ProjectNote, TaskRecord } from '@x-code/shared';
 
 interface InspectorDrawerProps {
   tasks: TaskRecord[];
@@ -20,6 +22,9 @@ interface InspectorDrawerProps {
   onSelectTask: (id: string) => void;
   agents: AgentRecord[];
   liveEvents: Array<{ timestamp: string; label: string; detail: string }>;
+  notes: ProjectNote[];
+  onSaveNote: (key: string, content: string) => Promise<void>;
+  onDeleteNote: (id: string) => Promise<void>;
   terminalOutput: string;
   terminalRunning: boolean;
   onRunTerminal: (command: string) => Promise<void>;
@@ -47,6 +52,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   onSelectTask,
   agents,
   liveEvents,
+  notes,
+  onSaveNote,
+  onDeleteNote,
   terminalOutput,
   terminalRunning,
   onRunTerminal,
@@ -58,8 +66,10 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   onRevise,
   onClose
 }) => {
-  const [tab, setTab] = useState<'diff' | 'events' | 'terminal'>('diff');
+  const [tab, setTab] = useState<'diff' | 'events' | 'terminal' | 'memory'>('diff');
   const [termInput, setTermInput] = useState('');
+  const [noteKey, setNoteKey] = useState('');
+  const [noteContent, setNoteContent] = useState('');
   const [reviseText, setReviseText] = useState('');
   const [reviewerId, setReviewerId] = useState(
     agents.find((a) => a.enabled && a.status === 'installed')?.id ?? 'claude'
@@ -114,12 +124,21 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           </button>
           <button
             onClick={() => setTab('terminal')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] transition-colors ${
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11.5px] transition-colors ${
               tab === 'terminal' ? 'bg-white/[0.09] text-white font-medium' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             <Terminal className="w-3.5 h-3.5" />
             <span>Terminal</span>
+          </button>
+          <button
+            onClick={() => setTab('memory')}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11.5px] transition-colors ${
+              tab === 'memory' ? 'bg-white/[0.09] text-white font-medium' : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Hafıza ({notes.length})</span>
           </button>
         </div>
         <button
@@ -130,7 +149,77 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
         </button>
       </div>
 
-      {tab === 'terminal' ? (
+      {tab === 'memory' ? (
+        <div className="flex-1 flex flex-col overflow-hidden p-3 space-y-3">
+          <div className="text-[11.5px] text-zinc-400 leading-relaxed">
+            Buraya eklenen mimari kararlar ve proje kuralları tüm aktif AI ajanlarına (Şef, Konsey, Arena, Zincir) otomatik aktarılır.
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!noteKey.trim() || !noteContent.trim()) return;
+              await onSaveNote(noteKey.trim(), noteContent.trim());
+              setNoteKey('');
+              setNoteContent('');
+            }}
+            className="rounded-xl bg-[#16161a] border border-white/[0.08] p-2.5 space-y-2"
+          >
+            <input
+              value={noteKey}
+              onChange={(e) => setNoteKey(e.target.value)}
+              placeholder="Başlık (ör. API Sözleşmesi, Stil Kuralı)"
+              className="w-full bg-[#0e0e11] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[12px] text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-[#258cf4]/50"
+            />
+            <textarea
+              value={noteContent}
+              onChange={(e) => setNoteContent(e.target.value)}
+              rows={2}
+              placeholder="Tüm AI ajanlarının uyması gereken not veya mimari karar..."
+              className="w-full bg-[#0e0e11] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[12px] text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-[#258cf4]/50 resize-none"
+            />
+            <button
+              type="submit"
+              disabled={!noteKey.trim() || !noteContent.trim()}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#258cf4] hover:bg-[#3b9cff] disabled:opacity-40 text-white text-[12px] font-medium"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Hafızaya Ekle</span>
+            </button>
+          </form>
+
+          <div className="flex-1 overflow-y-auto space-y-2">
+            {notes.length === 0 ? (
+              <div className="text-center text-[12px] text-zinc-500 py-8">
+                Bu proje için henüz paylaşımlı not eklenmedi.
+              </div>
+            ) : (
+              notes.map((n) => (
+                <div
+                  key={n.id}
+                  className="rounded-xl bg-[#16161a] border border-white/[0.07] p-3 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-sky-300">{n.key}</span>
+                    <button
+                      onClick={() => void onDeleteNote(n.id)}
+                      className="p-1 rounded text-zinc-500 hover:text-red-400"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <p className="text-[12px] text-zinc-300 whitespace-pre-wrap leading-relaxed">
+                    {n.content}
+                  </p>
+                  <div className="text-[10px] text-zinc-500 font-mono">
+                    {n.authorAgentId} · {new Date(n.createdAt).toLocaleString('tr-TR')}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      ) : tab === 'terminal' ? (
         <div className="flex-1 flex flex-col overflow-hidden p-3 space-y-2.5">
           <div className="flex flex-wrap gap-1.5">
             {QUICK_COMMANDS.map((q) => (

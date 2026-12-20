@@ -164,6 +164,13 @@ function registerIpcHandlers(): void {
     terminalRunner.stop();
   });
 
+  // Shared Project Memory (Notes)
+  ipcMain.handle('notes:list', (_e, projectId: string) => engine.listNotes(projectId));
+  ipcMain.handle('notes:save', (_e, projectId: string, key: string, content: string) =>
+    engine.saveNote(projectId, key, content, 'user')
+  );
+  ipcMain.handle('notes:delete', (_e, id: string) => engine.deleteNote(id));
+
   // Automations
   ipcMain.handle('automations:list', (_e, projectId?: string) => engine.listAutomations(projectId));
   ipcMain.handle(
