@@ -23,6 +23,7 @@ import type {
   MessageRecord,
   OrchestrationMode,
   ProjectRecord,
+  ReasoningEffort,
   TaskRecord
 } from '@x-code/shared';
 import { AgentsView } from './components/AgentsView';
@@ -60,6 +61,7 @@ export const App: React.FC = () => {
   const [mode, setMode] = useState<OrchestrationMode>('conductor');
   const [chiefAgentId, setChiefAgentId] = useState('antigravity');
   const [chiefModel, setChiefModel] = useState('auto');
+  const [chiefEffort, setChiefEffort] = useState<ReasoningEffort>('default');
   const [isolationMode, setIsolationMode] = useState<IsolationMode>('worktree');
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>('safe');
 
@@ -109,6 +111,7 @@ export const App: React.FC = () => {
       if (firstEnabled) {
         setChiefAgentId(firstEnabled.id);
         setChiefModel(firstEnabled.selectedModel);
+        setChiefEffort(firstEnabled.selectedEffort ?? 'default');
       }
 
       if (projList[0]) {
@@ -274,6 +277,7 @@ export const App: React.FC = () => {
         mode,
         chiefAgentId,
         chiefModel,
+        chiefEffort,
         isolationMode,
         approvalMode,
         batchTasks: batchLines
@@ -749,11 +753,20 @@ export const App: React.FC = () => {
                 onPickProject={() => void handlePickProject()}
                 agents={agents}
                 onToggleAgent={(id, en) => void handleToggleAgent(id, en)}
+                onRefreshAgents={async () => {
+                  setAgents(await window.xcodeApi.refreshAgents());
+                }}
                 chiefAgentId={chiefAgentId}
                 chiefModel={chiefModel}
-                onSelectChief={(id, model) => {
+                chiefEffort={chiefEffort}
+                onSelectChief={(id, model, effort) => {
                   setChiefAgentId(id);
                   setChiefModel(model);
+                  const nextEff = effort ?? 'default';
+                  setChiefEffort(nextEff);
+                  void window.xcodeApi
+                    .updateAgentConfig(id, { selectedModel: model, selectedEffort: nextEff })
+                    .then((updated) => setAgents(updated));
                 }}
                 mode={mode}
                 onSelectMode={setMode}

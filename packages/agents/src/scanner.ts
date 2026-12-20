@@ -6,19 +6,25 @@ import { promisify } from 'node:util';
 import {
   AGENT_CATALOG,
   type AgentCatalogEntry,
+  type AgentModelOption,
   type AgentRecord,
   type AuthStatus,
-  type ProtocolType
+  type ProtocolType,
+  type ReasoningEffort
 } from '@x-code/shared';
+import { agentSupportsEffort, probeAgentModels } from './models.js';
 import { findAllExecutables, findExecutable } from './toolchain.js';
 
 const execFileAsync = promisify(execFile);
+
+const modelCache = new Map<string, AgentModelOption[]>();
 
 export interface StoredAgentPrefs {
   enabled?: boolean;
   role?: AgentRecord['role'];
   preferredProtocol?: ProtocolType;
   selectedModel?: string;
+  selectedEffort?: ReasoningEffort;
   fallbackPriority?: number;
 }
 
@@ -138,7 +144,8 @@ async function probePassiveAuth(agentId: string): Promise<AuthStatus> {
 async function discoverSingleAgent(
   entry: AgentCatalogEntry,
   index: number,
-  prefs?: StoredAgentPrefs
+  prefs?: StoredAgentPrefs,
+  forceRefreshModels = false
 ): Promise<AgentRecord> {
   let cliBinaryPath: string | undefined;
   let guiOnlyFound = false;
@@ -227,6 +234,15 @@ async function discoverSingleAgent(
     statusNote = 'Yerel ACP protokolü hazır.';
   }
 
+  let modelOptions = modelCache.get(entry.id);
+  if (!modelOptions || forceRefreshModels) {
+    modelOptions = await probeAgentModels(entry, cliBinaryPath);
+    modelCache.set(entry.id, modelOptions);
+  }
+  const models = modelOptions.map((m) => m.id);
+  const selectedModel = prefs?.selectedModel ?? models[0] ?? entry.defaultModels[0] ?? 'default';
+  const selectedEffort: ReasoningEffort = prefs?.selectedEffort ?? 'default';
+
   return {
     id: entry.id,
     name: entry.name,
@@ -243,8 +259,11 @@ async function discoverSingleAgent(
     acpBinaryPath,
     version,
     updateAvailable: false,
-    models: [...entry.defaultModels],
-    selectedModel: prefs?.selectedModel ?? entry.defaultModels[0] ?? 'default',
+    models,
+    modelOptions,
+    selectedModel,
+    selectedEffort,
+    supportsEffort: agentSupportsEffort(entry.id),
     fallbackPriority: prefs?.fallbackPriority ?? index + 1,
     installSpec: entry.installSpec,
     guiDetectedOnly: guiOnlyFound && !cliBinaryPath,
@@ -254,10 +273,13 @@ async function discoverSingleAgent(
 }
 
 export async function discoverAllAgents(
-  prefsMap: Record<string, StoredAgentPrefs> = {}
+  prefsMap: Record<string, StoredAgentPrefs> = {},
+  forceRefreshModels = false
 ): Promise<AgentRecord[]> {
   const results = await Promise.all(
-    AGENT_CATALOG.map((entry, idx) => discoverSingleAgent(entry, idx, prefsMap[entry.id]))
+    AGENT_CATALOG.map((entry, idx) =>
+      discoverSingleAgent(entry, idx, prefsMap[entry.id], forceRefreshModels)
+    )
   );
   return results.sort((a, b) => a.fallbackPriority - b.fallbackPriority);
 }

@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
+  Check,
   ChevronDown,
   Crown,
   FolderGit2,
@@ -10,6 +11,8 @@ import {
   ListChecks,
   Plus,
   Radio,
+  RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
   Square,
@@ -18,11 +21,13 @@ import {
   Zap
 } from 'lucide-react';
 import type {
+  AgentModelOption,
   AgentRecord,
   ApprovalMode,
   IsolationMode,
   OrchestrationMode,
-  ProjectRecord
+  ProjectRecord,
+  ReasoningEffort
 } from '@x-code/shared';
 
 interface ComposerProps {
@@ -32,9 +37,11 @@ interface ComposerProps {
   onPickProject: () => void;
   agents: AgentRecord[];
   onToggleAgent: (agentId: string, enabled: boolean) => void;
+  onRefreshAgents: () => Promise<void>;
   chiefAgentId: string;
   chiefModel: string;
-  onSelectChief: (agentId: string, model: string) => void;
+  chiefEffort: ReasoningEffort;
+  onSelectChief: (agentId: string, model: string, effort?: ReasoningEffort) => void;
   mode: OrchestrationMode;
   onSelectMode: (mode: OrchestrationMode) => void;
   isolationMode: IsolationMode;
@@ -84,8 +91,10 @@ export const Composer: React.FC<ComposerProps> = ({
   onPickProject,
   agents,
   onToggleAgent,
+  onRefreshAgents,
   chiefAgentId,
   chiefModel,
+  chiefEffort,
   onSelectChief,
   mode,
   onSelectMode,
@@ -103,7 +112,15 @@ export const Composer: React.FC<ComposerProps> = ({
   const [openMenu, setOpenMenu] = useState<'project' | 'isolation' | 'chief' | 'roster' | 'mode' | 'approval' | null>(
     null
   );
+  const [focusedPickerAgentId, setFocusedPickerAgentId] = useState<string>(chiefAgentId);
+  const [modelSearch, setModelSearch] = useState('');
+  const [customModelInput, setCustomModelInput] = useState('');
+  const [refreshingModels, setRefreshingModels] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setFocusedPickerAgentId(chiefAgentId);
+  }, [chiefAgentId]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -118,6 +135,55 @@ export const Composer: React.FC<ComposerProps> = ({
   const installedAgents = agents.filter((a) => a.status === 'installed');
   const enabledAgents = installedAgents.filter((a) => a.enabled);
   const chief = agents.find((a) => a.id === chiefAgentId) ?? enabledAgents[0];
+
+  const focusedAgent =
+    enabledAgents.find((a) => a.id === focusedPickerAgentId) ?? chief ?? enabledAgents[0];
+
+  const chiefModelLabel = useMemo(() => {
+    const found = chief?.modelOptions?.find((m) => m.id === chiefModel);
+    return found?.label ?? chiefModel;
+  }, [chief, chiefModel]);
+
+  const { groupedFocusedModels, totalFilteredModels, truncatedCount } = useMemo(() => {
+    const options: AgentModelOption[] =
+      focusedAgent?.modelOptions && focusedAgent.modelOptions.length > 0
+        ? focusedAgent.modelOptions
+        : (focusedAgent?.models ?? []).map((id) => ({ id, label: id, group: focusedAgent?.name }));
+
+    const q = modelSearch.trim().toLowerCase();
+    const filtered = q
+      ? options.filter(
+          (m) =>
+            m.label.toLowerCase().includes(q) ||
+            m.id.toLowerCase().includes(q) ||
+            (m.group ?? '').toLowerCase().includes(q) ||
+            (m.badge ?? '').toLowerCase().includes(q)
+        )
+      : options;
+
+    const MAX_RENDER = 90;
+    const visible = filtered.slice(0, MAX_RENDER);
+
+    const groups = new Map<string, AgentModelOption[]>();
+    for (const opt of visible) {
+      const g = opt.group ?? focusedAgent?.name ?? 'Modeller';
+      const arr = groups.get(g) ?? [];
+      arr.push(opt);
+      groups.set(g, arr);
+    }
+    return {
+      groupedFocusedModels: Array.from(groups.entries()),
+      totalFilteredModels: filtered.length,
+      truncatedCount: Math.max(0, filtered.length - visible.length)
+    };
+  }, [focusedAgent, modelSearch]);
+
+  const activeEfforts: ReasoningEffort[] = useMemo(() => {
+    const selectedOpt = focusedAgent?.modelOptions?.find((m) => m.id === chiefModel);
+    if (selectedOpt?.efforts && selectedOpt.efforts.length > 0) return selectedOpt.efforts;
+    if (focusedAgent?.supportsEffort) return ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
+    return [];
+  }, [focusedAgent, chiefModel]);
 
   const handleSubmit = () => {
     const trimmed = text.trim();
@@ -293,80 +359,244 @@ export const Composer: React.FC<ComposerProps> = ({
               <Plus className="w-4 h-4" />
             </button>
 
-            {/* Chief / Conductor Agent + Model Selector */}
+            {/* Chief / Conductor Agent + Rich Searchable Model & Effort Selector */}
             <div className="relative">
               <button
-                onClick={() => setOpenMenu(openMenu === 'chief' ? null : 'chief')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] text-zinc-200 hover:bg-white/[0.07] transition-colors"
+                onClick={() => {
+                  setFocusedPickerAgentId(chiefAgentId);
+                  setModelSearch('');
+                  setOpenMenu(openMenu === 'chief' ? null : 'chief');
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] text-zinc-200 hover:bg-white/[0.07] transition-colors max-w-[320px]"
               >
                 <span
                   className="w-2 h-2 rounded-full shrink-0"
                   style={{ backgroundColor: chief?.accentColor ?? '#258cf4' }}
                 />
-                <span className="font-medium">
+                <span className="font-medium shrink-0">
                   {mode === 'conductor' ? `Şef: ${chief?.name ?? 'Seç'}` : chief?.name ?? 'AI Seç'}
                 </span>
-                <span className="text-zinc-500 text-[11px]">{chiefModel}</span>
+                <span className="text-zinc-400 text-[11.5px] truncate">{chiefModelLabel}</span>
+                {chiefEffort !== 'default' && chief?.supportsEffort && (
+                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-[#258cf4]/20 text-sky-300 uppercase font-mono shrink-0">
+                    {chiefEffort}
+                  </span>
+                )}
                 {chief && (
-                  <span className="text-[10px] px-1 py-0.2 rounded bg-white/[0.07] text-zinc-400 uppercase font-mono">
+                  <span className="text-[10px] px-1 py-0.2 rounded bg-white/[0.07] text-zinc-400 uppercase font-mono shrink-0">
                     {chief.preferredProtocol}
                   </span>
                 )}
-                <ChevronDown className="w-3 h-3 text-zinc-500" />
+                <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
               </button>
 
               {openMenu === 'chief' && (
-                <div className="absolute bottom-full left-0 mb-2 w-72 rounded-xl bg-[#1c1c21] border border-white/[0.1] shadow-2xl p-2 z-40 space-y-1 max-h-80 overflow-y-auto">
-                  <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
-                    Orkestra Şefi & Model Seçimi
-                  </div>
-                  {enabledAgents.length === 0 ? (
-                    <div className="px-2 py-2 text-[12px] text-zinc-500">
-                      Etkin kurulu ajan yok. Agents & Plugins sekmesinden açın.
+                <div className="absolute bottom-full left-0 mb-2 w-[580px] max-w-[92vw] h-[430px] rounded-2xl bg-[#18181d] border border-white/[0.11] shadow-[0_20px_60px_rgba(0,0,0,0.75)] flex overflow-hidden z-50">
+                  {/* Left Column: Enabled Agents */}
+                  <div className="w-[195px] shrink-0 bg-[#131317] border-r border-white/[0.06] flex flex-col">
+                    <div className="px-3 py-2.5 border-b border-white/[0.06] text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                      AI Ajanları ({enabledAgents.length})
                     </div>
-                  ) : (
-                    enabledAgents.map((a) => (
-                      <div key={a.id} className="rounded-lg bg-white/[0.03] p-1.5">
-                        <button
-                          onClick={() => {
-                            onSelectChief(a.id, a.selectedModel);
-                            setOpenMenu(null);
-                          }}
-                          className={`w-full flex items-center justify-between px-2 py-1 rounded-md text-[12px] ${
-                            a.id === chiefAgentId
-                              ? 'bg-[#258cf4]/20 text-white'
-                              : 'text-zinc-200 hover:bg-white/[0.06]'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: a.accentColor }} />
-                            <span className="font-medium">{a.name}</span>
-                          </span>
-                          <span className="text-[10px] uppercase font-mono text-zinc-400">
-                            {a.preferredProtocol}
-                          </span>
-                        </button>
-                        <div className="flex flex-wrap gap-1 mt-1 px-2">
-                          {a.models.map((m) => (
+                    <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
+                      {enabledAgents.length === 0 ? (
+                        <div className="px-2 py-3 text-[12px] text-zinc-500">
+                          Etkin kurulu ajan yok.
+                        </div>
+                      ) : (
+                        enabledAgents.map((a) => {
+                          const isFocused = a.id === focusedAgent?.id;
+                          const isSelectedChief = a.id === chiefAgentId;
+                          return (
                             <button
-                              key={m}
+                              key={a.id}
                               onClick={() => {
-                                onSelectChief(a.id, m);
-                                setOpenMenu(null);
+                                setFocusedPickerAgentId(a.id);
+                                setModelSearch('');
                               }}
-                              className={`text-[10.5px] px-1.5 py-0.5 rounded border transition-colors ${
-                                a.id === chiefAgentId && chiefModel === m
-                                  ? 'bg-[#258cf4]/25 border-[#258cf4]/50 text-sky-200'
-                                  : 'border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                              className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors ${
+                                isFocused
+                                  ? 'bg-white/[0.1] text-white'
+                                  : 'text-zinc-300 hover:bg-white/[0.05]'
                               }`}
                             >
-                              {m}
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: a.accentColor }}
+                                  />
+                                  <span className="text-[12.5px] font-medium truncate">{a.name}</span>
+                                </span>
+                                {isSelectedChief && <Crown className="w-3 h-3 text-amber-400 shrink-0" />}
+                              </div>
+                              <div className="flex items-center justify-between mt-1 pl-4 text-[10px] text-zinc-500 font-mono">
+                                <span className="uppercase">{a.preferredProtocol}</span>
+                                <span>{a.modelOptions?.length || a.models.length} model</span>
+                              </div>
                             </button>
-                          ))}
-                        </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right Column: Searchable Grouped Models + Reasoning Effort */}
+                  <div className="flex-1 flex flex-col min-w-0">
+                    {/* Search + Refresh Header */}
+                    <div className="p-2.5 border-b border-white/[0.06] flex items-center gap-2">
+                      <div className="flex-1 flex items-center gap-2 bg-[#101014] border border-white/[0.08] rounded-lg px-2.5 py-1.5">
+                        <Search className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                        <input
+                          autoFocus
+                          value={modelSearch}
+                          onChange={(e) => setModelSearch(e.target.value)}
+                          placeholder={`${focusedAgent?.name ?? 'AI'} modellerinde ara (ör. neon, opus, astra, swe)...`}
+                          className="w-full bg-transparent text-[12px] text-zinc-100 placeholder-zinc-500 focus:outline-none"
+                        />
                       </div>
-                    ))
-                  )}
+                      <button
+                        onClick={async () => {
+                          setRefreshingModels(true);
+                          try {
+                            await onRefreshAgents();
+                          } finally {
+                            setRefreshingModels(false);
+                          }
+                        }}
+                        disabled={refreshingModels}
+                        title="Cihazdaki güncel model listelerini yeniden çek"
+                        className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-zinc-300"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${refreshingModels ? 'animate-spin' : ''}`} />
+                      </button>
+                    </div>
+
+                    {/* Grouped Model List */}
+                    <div className="flex-1 overflow-y-auto p-2 space-y-3">
+                      {groupedFocusedModels.length === 0 ? (
+                        <div className="py-10 text-center text-[12px] text-zinc-500">
+                          Aramayla eşleşen model bulunamadı.
+                        </div>
+                      ) : (
+                        groupedFocusedModels.map(([groupName, items]) => (
+                          <div key={groupName} className="space-y-1">
+                            <div className="px-2 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                              {groupName}
+                            </div>
+                            {items.map((opt) => {
+                              const isActive =
+                                focusedAgent?.id === chiefAgentId && chiefModel === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  onClick={() => {
+                                    if (!focusedAgent) return;
+                                    onSelectChief(focusedAgent.id, opt.id, chiefEffort);
+                                    setOpenMenu(null);
+                                  }}
+                                  className={`w-full text-left px-2.5 py-2 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
+                                    isActive
+                                      ? 'bg-[#258cf4]/18 border-[#258cf4]/45 text-white'
+                                      : 'bg-transparent border-transparent hover:bg-white/[0.05] text-zinc-200'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-[12.5px] font-medium truncate">
+                                        {opt.label}
+                                      </span>
+                                      {opt.badge && (
+                                        <span
+                                          className={`text-[10px] px-1.5 py-0.2 rounded-md font-medium shrink-0 ${
+                                            opt.badge.toLowerCase() === 'free'
+                                              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
+                                              : 'bg-white/[0.08] text-zinc-300'
+                                          }`}
+                                        >
+                                          {opt.badge}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10.5px] font-mono text-zinc-500 truncate mt-0.5">
+                                      {opt.id}
+                                    </div>
+                                  </div>
+                                  {isActive && <Check className="w-4 h-4 text-[#60a5fa] shrink-0" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ))
+                      )}
+                      {truncatedCount > 0 && (
+                        <div className="px-2 py-2 text-center text-[11px] text-zinc-500 border-t border-white/[0.05]">
+                          +{truncatedCount} model daha var (toplam {totalFilteredModels}) — yukarıdan arayın
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Reasoning Effort Bar + Custom Model Input */}
+                    <div className="p-2.5 border-t border-white/[0.06] bg-[#131317] space-y-2">
+                      {activeEfforts.length > 0 && focusedAgent && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-zinc-400 shrink-0">Düşünme Düzeyi:</span>
+                          <div className="flex items-center gap-1 flex-wrap justify-end">
+                            {activeEfforts.map((eff) => (
+                              <button
+                                key={eff}
+                                onClick={() =>
+                                  onSelectChief(
+                                    focusedAgent.id,
+                                    focusedAgent.id === chiefAgentId
+                                      ? chiefModel
+                                      : focusedAgent.selectedModel,
+                                    eff
+                                  )
+                                }
+                                className={`px-2 py-0.5 rounded-md text-[10.5px] capitalize border transition-colors ${
+                                  chiefEffort === eff
+                                    ? 'bg-[#258cf4]/25 border-[#258cf4]/50 text-sky-200 font-medium'
+                                    : 'border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {eff === 'default' ? 'Auto' : eff}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {focusedAgent && (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            value={customModelInput}
+                            onChange={(e) => setCustomModelInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && customModelInput.trim()) {
+                                onSelectChief(focusedAgent.id, customModelInput.trim(), chiefEffort);
+                                setCustomModelInput('');
+                                setOpenMenu(null);
+                              }
+                            }}
+                            placeholder="Özel model ID gir (Enter)..."
+                            className="flex-1 bg-[#0e0e11] border border-white/[0.08] rounded-lg px-2.5 py-1 text-[11px] font-mono text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-[#258cf4]/40"
+                          />
+                          <button
+                            disabled={!customModelInput.trim()}
+                            onClick={() => {
+                              if (!customModelInput.trim()) return;
+                              onSelectChief(focusedAgent.id, customModelInput.trim(), chiefEffort);
+                              setCustomModelInput('');
+                              setOpenMenu(null);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] disabled:opacity-35 text-[11px] text-zinc-200"
+                          >
+                            Seç
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

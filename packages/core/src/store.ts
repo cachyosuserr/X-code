@@ -107,6 +107,7 @@ export class XCodeStore {
         role TEXT,
         preferred_protocol TEXT,
         selected_model TEXT,
+        selected_effort TEXT,
         fallback_priority INTEGER
       );
 
@@ -139,6 +140,13 @@ export class XCodeStore {
         v TEXT NOT NULL
       );
     `);
+
+    // Safe forward migration for existing v2 SQLite databases
+    try {
+      this.db.exec('ALTER TABLE agent_prefs ADD COLUMN selected_effort TEXT;');
+    } catch {
+      // column already exists
+    }
   }
 
   close(): void {
@@ -176,6 +184,7 @@ export class XCodeStore {
         role: (r.role as StoredAgentPrefs['role']) ?? undefined,
         preferredProtocol: (r.preferred_protocol as StoredAgentPrefs['preferredProtocol']) ?? undefined,
         selectedModel: (r.selected_model as string | null) ?? undefined,
+        selectedEffort: (r.selected_effort as StoredAgentPrefs['selectedEffort']) ?? undefined,
         fallbackPriority: typeof r.fallback_priority === 'number' ? r.fallback_priority : undefined
       };
     }
@@ -190,18 +199,20 @@ export class XCodeStore {
       preferredProtocol:
         patch.preferredProtocol !== undefined ? patch.preferredProtocol : existing.preferredProtocol,
       selectedModel: patch.selectedModel !== undefined ? patch.selectedModel : existing.selectedModel,
+      selectedEffort: patch.selectedEffort !== undefined ? patch.selectedEffort : existing.selectedEffort,
       fallbackPriority:
         patch.fallbackPriority !== undefined ? patch.fallbackPriority : existing.fallbackPriority
     };
     this.db
       .prepare(
-        `INSERT INTO agent_prefs (agent_id, enabled, role, preferred_protocol, selected_model, fallback_priority)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO agent_prefs (agent_id, enabled, role, preferred_protocol, selected_model, selected_effort, fallback_priority)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            enabled = excluded.enabled,
            role = excluded.role,
            preferred_protocol = excluded.preferred_protocol,
            selected_model = excluded.selected_model,
+           selected_effort = excluded.selected_effort,
            fallback_priority = excluded.fallback_priority`
       )
       .run(
@@ -210,6 +221,7 @@ export class XCodeStore {
         next.role ?? null,
         next.preferredProtocol ?? null,
         next.selectedModel ?? null,
+        next.selectedEffort ?? null,
         next.fallbackPriority ?? null
       );
   }

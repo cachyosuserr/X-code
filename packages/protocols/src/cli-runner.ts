@@ -10,11 +10,13 @@ function buildCliCommand(req: ProtocolExecutionRequest): { command: string; args
   const bin = req.agent.binaryPath;
   if (!bin) return null;
   const model = req.model && req.model !== 'default' && req.model !== 'auto' ? req.model : undefined;
+  const effort = req.effort && req.effort !== 'default' ? req.effort : undefined;
 
   switch (req.agent.id) {
     case 'antigravity': {
       const args = ['-p', req.prompt, '--output-format', 'stream-json'];
       if (model) args.push('--model', model);
+      if (effort) args.push('--effort', effort);
       if (req.approvalMode === 'turbo') {
         args.push('--mode', 'auto', '--dangerously-skip-permissions');
       } else if (req.approvalMode === 'plan') {
@@ -27,6 +29,7 @@ function buildCliCommand(req: ProtocolExecutionRequest): { command: string; args
     case 'claude': {
       const args = ['-p', req.prompt, '--output-format', 'stream-json', '--verbose'];
       if (model) args.push('--model', model);
+      if (effort) args.push('--effort', effort);
       if (req.mcpConfigPath) args.push('--mcp-config', req.mcpConfigPath);
       if (req.approvalMode === 'turbo') args.push('--dangerously-skip-permissions');
       if (req.approvalMode === 'plan') args.push('--permission-mode', 'plan');
@@ -34,6 +37,7 @@ function buildCliCommand(req: ProtocolExecutionRequest): { command: string; args
     }
     case 'devin': {
       const args = ['-p', req.prompt];
+      if (model) args.push('--model', model);
       return { command: bin, args, isStreamJson: false };
     }
     case 'opencode': {
@@ -54,6 +58,7 @@ function buildCliCommand(req: ProtocolExecutionRequest): { command: string; args
     case 'codex': {
       const args = ['exec', '--json'];
       if (model) args.push('-m', model);
+      if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
       if (req.approvalMode === 'plan') {
         args.push('-s', 'read-only');
       } else if (req.approvalMode === 'turbo') {

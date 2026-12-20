@@ -1,5 +1,16 @@
 export type ProtocolType = 'acp' | 'cli' | 'mcp';
 
+export type ReasoningEffort = 'default' | 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export interface AgentModelOption {
+  id: string;
+  label: string;
+  group?: string;
+  badge?: string;
+  efforts?: ReasoningEffort[];
+  description?: string;
+}
+
 export type AgentRole = 'chief_worker' | 'worker' | 'reviewer' | 'disabled';
 
 export type OrchestrationMode = 'conductor' | 'broadcast' | 'arena' | 'direct';
@@ -79,7 +90,10 @@ export interface AgentRecord {
   latestVersion?: string;
   updateAvailable: boolean;
   models: string[];
+  modelOptions: AgentModelOption[];
   selectedModel: string;
+  selectedEffort: ReasoningEffort;
+  supportsEffort: boolean;
   fallbackPriority: number;
   installSpec: AgentInstallSpec;
   guiDetectedOnly?: boolean;
@@ -229,6 +243,7 @@ export interface SendPromptRequest {
   mode: OrchestrationMode;
   chiefAgentId: string;
   chiefModel?: string;
+  chiefEffort?: ReasoningEffort;
   selectedWorkerIds?: string[];
   isolationMode: IsolationMode;
   approvalMode: ApprovalMode;
@@ -240,5 +255,6 @@ export interface AgentUpdatePatch {
   role?: AgentRole;
   preferredProtocol?: ProtocolType;
   selectedModel?: string;
+  selectedEffort?: ReasoningEffort;
   fallbackPriority?: number;
 }

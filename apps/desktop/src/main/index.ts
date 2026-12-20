@@ -86,7 +86,7 @@ function registerIpcHandlers(): void {
 
   // Agents
   ipcMain.handle('agents:list', () => engine.getAgents());
-  ipcMain.handle('agents:refresh', () => engine.refreshAgents());
+  ipcMain.handle('agents:refresh', () => engine.refreshAgents(true));
   ipcMain.handle('agents:toggle', (_e, agentId: string, enabled: boolean) =>
     engine.toggleAgent(agentId, enabled)
   );

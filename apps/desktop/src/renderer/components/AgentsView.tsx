@@ -11,7 +11,7 @@ import {
   Terminal,
   Wrench
 } from 'lucide-react';
-import type { AgentRecord, AgentRole, AgentUpdatePatch, ProtocolType } from '@x-code/shared';
+import type { AgentRecord, AgentRole, AgentUpdatePatch, ProtocolType, ReasoningEffort } from '@x-code/shared';
 
 interface AgentsViewProps {
   agents: AgentRecord[];
@@ -295,14 +295,37 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                       value={agent.selectedModel}
                       disabled={!agent.enabled}
                       onChange={(e) => void onConfig(agent.id, { selectedModel: e.target.value })}
-                      className="bg-[#1b1b20] border border-white/[0.08] rounded-md px-2 py-1 text-[11.5px] text-zinc-200 focus:outline-none disabled:opacity-40 max-w-[140px]"
+                      className="bg-[#1b1b20] border border-white/[0.08] rounded-md px-2 py-1 text-[11.5px] text-zinc-200 focus:outline-none disabled:opacity-40 max-w-[200px]"
                     >
-                      {agent.models.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
+                      {(agent.modelOptions && agent.modelOptions.length > 0
+                        ? agent.modelOptions
+                        : agent.models.map((id) => ({ id, label: id }))
+                      ).map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
                         </option>
                       ))}
                     </select>
+
+                    {agent.supportsEffort && (
+                      <select
+                        value={agent.selectedEffort ?? 'default'}
+                        disabled={!agent.enabled}
+                        title="Akıl Yürütme (Reasoning Effort) Düzeyi"
+                        onChange={(e) =>
+                          void onConfig(agent.id, { selectedEffort: e.target.value as ReasoningEffort })
+                        }
+                        className="bg-[#1b1b20] border border-white/[0.08] rounded-md px-2 py-1 text-[11.5px] text-zinc-200 focus:outline-none disabled:opacity-40"
+                      >
+                        <option value="default">Effort: Auto</option>
+                        <option value="none">None</option>
+                        <option value="low">Low</option>
+                        <option value="medium">Medium</option>
+                        <option value="high">High</option>
+                        <option value="xhigh">XHigh</option>
+                        <option value="max">Max</option>
+                      </select>
+                    )}
                   </div>
                 ) : (
                   <button

@@ -68,7 +68,10 @@ rl.on('line', (line) => {
       acpBinaryPath: mockServer,
       updateAvailable: false,
       models: ['default'],
+      modelOptions: [{ id: 'default', label: 'Default' }],
       selectedModel: 'default',
+      selectedEffort: 'default',
+      supportsEffort: false,
       fallbackPriority: 1,
       installSpec: { kind: 'info_only', docsUrl: 'https://example.com' }
     },
@@ -104,7 +107,10 @@ test('Protocol router prioritizes ACP -> CLI -> MCP and falls back cleanly', asy
       authStatus: 'authenticated',
       updateAvailable: false,
       models: ['default'],
+      modelOptions: [{ id: 'default', label: 'Default' }],
       selectedModel: 'default',
+      selectedEffort: 'default',
+      supportsEffort: false,
       fallbackPriority: 1,
       installSpec: { kind: 'info_only', docsUrl: 'https://example.com' }
     },
@@ -130,7 +136,10 @@ test('Protocol router prioritizes ACP -> CLI -> MCP and falls back cleanly', asy
       authStatus: 'unknown',
       updateAvailable: false,
       models: [],
+      modelOptions: [],
       selectedModel: 'default',
+      selectedEffort: 'default',
+      supportsEffort: false,
       fallbackPriority: 9,
       installSpec: { kind: 'info_only', docsUrl: 'https://example.com' }
     },

@@ -1,4 +1,4 @@
-import type { AgentRecord, ApprovalMode, ProtocolType } from '@x-code/shared';
+import type { AgentRecord, ApprovalMode, ProtocolType, ReasoningEffort } from '@x-code/shared';
 
 export interface SpawnSpec {
   command: string;
@@ -11,6 +11,7 @@ export interface ProtocolExecutionRequest {
   prompt: string;
   cwd: string;
   model?: string;
+  effort?: ReasoningEffort;
   approvalMode: ApprovalMode;
   mcpServers?: Array<{
     name: string;

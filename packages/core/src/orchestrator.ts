@@ -107,9 +107,9 @@ export class XCodeEngine extends EventEmitter {
   }
 
   // --- Agents ---
-  async refreshAgents(): Promise<AgentRecord[]> {
+  async refreshAgents(forceRefreshModels = false): Promise<AgentRecord[]> {
     const prefs = this.store.getAllAgentPrefs();
-    this.agents = await discoverAllAgents(prefs);
+    this.agents = await discoverAllAgents(prefs, forceRefreshModels);
     this.emitEvent({ type: 'agents_updated', payload: this.agents });
     return this.agents;
   }
@@ -301,6 +301,7 @@ export class XCodeEngine extends EventEmitter {
         project,
         agentId: req.chiefAgentId,
         model: req.chiefModel,
+        effort: req.chiefEffort,
         prompt: req.prompt,
         kind: 'chief',
         isolationMode: req.isolationMode,
@@ -409,6 +410,7 @@ export class XCodeEngine extends EventEmitter {
       project,
       agentId: req.chiefAgentId,
       model: req.chiefModel,
+      effort: req.chiefEffort,
       prompt: chiefPrompt,
       kind: 'chief',
       isolationMode: req.isolationMode,
@@ -469,6 +471,7 @@ export class XCodeEngine extends EventEmitter {
     batchId?: string;
     agentId: string;
     model?: string;
+    effort?: AgentRecord['selectedEffort'];
     prompt: string;
     kind: TaskRecord['kind'];
     isolationMode: IsolationMode;
@@ -531,6 +534,7 @@ export class XCodeEngine extends EventEmitter {
       prompt: opts.prompt,
       cwd: worktreePath,
       model: task.model,
+      effort: opts.effort ?? agent.selectedEffort,
       approvalMode: opts.readOnly ? 'plan' : opts.approvalMode,
       idleTimeoutMs: settings.idleTimeoutSec * 1000,
       signal: controller.signal,
