@@ -3,7 +3,8 @@
   "version": "2.2.0",
   "type": "module",
   "main": "./dist/main/index.js",
-  "author": "cachyosuserr",
+  "author": "cachyosuserr <cachyosuserr@gmail.com>",
+  "homepage": "https://github.com/cachyosuserr/X-code",
   "description": "X-code v2 Desktop App — Multi-AI Agent Orchestration IDE",
   "scripts": {
     "build:main": "tsc -p tsconfig.main.json && cp src/main/preload.cjs dist/main/preload.cjs",
@@ -56,8 +57,11 @@
         "deb"
       ],
       "category": "Development",
-      "maintainer": "cachyosuserr",
+      "maintainer": "cachyosuserr <cachyosuserr@gmail.com>",
       "synopsis": "Multi-AI Agent Orchestration IDE"
+    },
+    "deb": {
+      "artifactName": "x-code-${version}-${arch}.${ext}"
     },
     "directories": {
       "output": "../../release"
