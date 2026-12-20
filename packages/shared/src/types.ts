@@ -236,6 +236,48 @@ export interface AppUpdateStatus {
   error?: string;
 }
 
+export interface QuotaBar {
+  group: string;
+  label: string;
+  remainingPercent: number;
+  resetAt?: string;
+}
+
+export interface AgentStatItem {
+  label: string;
+  value: string;
+}
+
+export interface AgentUsageSnapshot {
+  agentId: string;
+  agentName: string;
+  accentColor: string;
+  status: 'ok' | 'low' | 'exhausted' | 'unknown';
+  source: string;
+  quotas: QuotaBar[];
+  stats: AgentStatItem[];
+  rateLimitCount: number;
+  rateLimitLast24h: number;
+  lastRateLimitAt?: string;
+  lastRateLimitError?: string;
+  cooldownUntil?: string;
+  checkedAt: string;
+  note?: string;
+}
+
+export interface RateLimitEvent {
+  id: string;
+  agentId: string;
+  agentName: string;
+  model: string;
+  protocol: ProtocolType;
+  taskId?: string;
+  errorText: string;
+  fallbackAgentId?: string;
+  fallbackAgentName?: string;
+  createdAt: string;
+}
+
 export interface AgentStreamEvent {
   type:
     | 'chunk'
@@ -247,7 +289,8 @@ export interface AgentStreamEvent {
     | 'install_log'
     | 'app_update'
     | 'terminal_output'
-    | 'automation_triggered';
+    | 'automation_triggered'
+    | 'rate_limit';
   conversationId?: string;
   taskId?: string;
   agentId?: string;

@@ -17,6 +17,7 @@ Linux için **Çoklu AI Ajan Orkestrasyon Masaüstü Uygulaması** — cihazdaki
   - **Tekil Sohbet:** Seçili (veya `@ajan` etiketli) tek AI ile doğrudan iletişim.
 - **Zengin Komut Kutusu & Sohbet:** Markdown + kopyalanabilir kod blokları, `@dosya` / `@ajan` otomatik tamamlama, görsel ekleme, iki sütunlu canlı model + düşünme düzeyi (`effort`) seçici.
 - **Gerçek Arka Plan Otomasyon Zamanlayıcısı (Cron) & Dahili Terminal:** Zamanlanmış çoklu AI görevleri tamamlandığında Linux masaüstü bildirimi gönderir; sağ paneldeki dahili terminalden proje testleri ve AI `auth` komutları doğrudan çalıştırılabilir.
+- **Limitler & Kotalar (`Limits & Quotas`):** `agy usage` ile canlı kalan kota yüzdeleri ve sıfırlanma geri sayımı, `opencode stats` / `kilo stats` / Codex / Claude kullanım istatistikleri, otomatik 15 dk bekleme (cooldown) yönetimi ve kalıcı SQLite `429 / Limit Bitme` kayıt geçmişi.
 - **Anlık Ajan Aç / Kapa & Rol Yönetimi:** İstediğin AI ajanını tek tıkla devre dışı bırakabilir, `Şef + İşçi`, `Sadece İşçi` veya `Sadece İnceleyici` olarak atayabilirsin.
 - **Güvenli Keşif & Tek Tıkla CLI / ACP Kurulumu:** Electron GUI uygulamalarını (ör. `freebuff-desktop`) pencere açmadan ayırt eder; eksik CLI ve ACP köprülerini izole `~/.local/share/x-code/toolchains/` dizinine tek tıkla kurar ve günceller.
 - **OS İzolasyonu & Otomatik Rollback:** Her işçi izole `git worktree` + Linux `bubblewrap` (`bwrap`) sandbox içinde çalışır; `.env*` ve `.agentignore` dosyaları gizlenir; birleştirme sonrası doğrulama başarısız olursa otomatik Git rollback uygulanır.

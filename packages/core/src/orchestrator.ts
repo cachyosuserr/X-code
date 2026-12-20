@@ -9,6 +9,7 @@ import {
   discoverAllAgents,
   getXCodeDataDir,
   installAgentToolchain,
+  probeAgentUsage,
   updateAgentToolchain,
   type InstallTarget
 } from '@x-code/agents';
@@ -21,6 +22,7 @@ import type {
   AgentRecord,
   AgentStreamEvent,
   AgentUpdatePatch,
+  AgentUsageSnapshot,
   AppSettings,
   ApprovalMode,
   AutomationRecord,
@@ -30,6 +32,7 @@ import type {
   OrchestrationMode,
   ProjectNote,
   ProjectRecord,
+  RateLimitEvent,
   SendPromptRequest,
   TaskRecord
 } from '@x-code/shared';
@@ -403,6 +406,45 @@ export class XCodeEngine extends EventEmitter {
 
   deleteNote(id: string): void {
     this.store.deleteNote(id);
+  }
+
+  // --- Usage, Quotas & Rate-Limit History ---
+  listRateLimitEvents(limit = 100, agentId?: string): RateLimitEvent[] {
+    return this.store.listRateLimitEvents(limit, agentId);
+  }
+
+  clearRateLimitEvents(agentId?: string): void {
+    this.store.clearRateLimitEvents(agentId);
+  }
+
+  clearAgentCooldown(agentId: string): void {
+    this.store.setAgentCooldown(agentId, null);
+  }
+
+  async getUsageSnapshots(): Promise<AgentUsageSnapshot[]> {
+    const installed = this.agents.filter((a) => a.status === 'installed');
+    const allEvents = this.store.listRateLimitEvents(500);
+    const allTasks = this.store.listTasks();
+    const cooldowns = this.store.getAgentCooldowns();
+    const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+
+    return Promise.all(
+      installed.map((agent) => {
+        const events = allEvents.filter((e) => e.agentId === agent.id);
+        const recent = events.filter((e) => new Date(e.createdAt).getTime() >= dayAgo);
+        const last = events[0];
+        const xcodeTaskCount = allTasks.filter((t) => t.agentId === agent.id).length;
+
+        return probeAgentUsage(agent, {
+          rateLimitCount: events.length,
+          rateLimitLast24h: recent.length,
+          lastRateLimitAt: last?.createdAt,
+          lastRateLimitError: last?.errorText,
+          cooldownUntil: cooldowns[agent.id],
+          xcodeTaskCount
+        });
+      })
+    );
   }
 
   // --- Prompt Execution (Conductor / Broadcast / Arena / Direct) ---
@@ -967,9 +1009,38 @@ export class XCodeEngine extends EventEmitter {
       await fs.rm(mcpConfigPath, { force: true }).catch(() => undefined);
     }
 
-    // Rate-limit automatic fallback
+    // Rate-limit automatic fallback + persistent event logging
     if (result.rateLimited && !controller.signal.aborted) {
-      const fallback = this.getEnabledWorkers(agent.id).find((a) => a.role !== 'reviewer');
+      const cooldownUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      this.store.setAgentCooldown(agent.id, cooldownUntil);
+
+      const cooldowns = this.store.getAgentCooldowns();
+      const fallback = this.getEnabledWorkers(agent.id).find(
+        (a) => a.role !== 'reviewer' && !cooldowns[a.id]
+      ) ?? this.getEnabledWorkers(agent.id).find((a) => a.role !== 'reviewer');
+
+      const rateEvent: RateLimitEvent = {
+        id: crypto.randomUUID(),
+        agentId: agent.id,
+        agentName: agent.name,
+        model: task.model,
+        protocol: result.protocol,
+        taskId,
+        errorText: (result.error ?? result.stderr ?? 'Rate limit / 429').slice(0, 600),
+        fallbackAgentId: fallback?.id,
+        fallbackAgentName: fallback?.name,
+        createdAt: new Date().toISOString()
+      };
+      this.store.addRateLimitEvent(rateEvent);
+      this.emitEvent({
+        type: 'rate_limit',
+        conversationId: opts.conversationId,
+        taskId,
+        agentId: agent.id,
+        payload: rateEvent,
+        text: `${agent.name} (${task.model}) kota/429 sınırına takıldı.`
+      });
+
       if (fallback) {
         this.emitEvent({
           type: 'status',

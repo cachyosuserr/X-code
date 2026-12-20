@@ -52,6 +52,12 @@ contextBridge.exposeInMainWorld('xcodeApi', {
   saveNote: (projectId, key, content) => ipcRenderer.invoke('notes:save', projectId, key, content),
   deleteNote: (id) => ipcRenderer.invoke('notes:delete', id),
 
+  // Usage & Rate-Limit History
+  getUsageSnapshots: () => ipcRenderer.invoke('usage:snapshots'),
+  listRateLimitEvents: (limit, agentId) => ipcRenderer.invoke('usage:events', limit, agentId),
+  clearRateLimitEvents: (agentId) => ipcRenderer.invoke('usage:clearEvents', agentId),
+  clearAgentCooldown: (agentId) => ipcRenderer.invoke('usage:clearCooldown', agentId),
+
   // Automations
   listAutomations: (projectId) => ipcRenderer.invoke('automations:list', projectId),
   saveAutomation: (auto) => ipcRenderer.invoke('automations:save', auto),

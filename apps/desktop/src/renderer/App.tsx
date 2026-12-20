@@ -16,6 +16,7 @@ import type {
   AgentRecord,
   AgentStreamEvent,
   AgentUpdatePatch,
+  AgentUsageSnapshot,
   AppSettings,
   AppUpdateStatus,
   ApprovalMode,
@@ -26,6 +27,7 @@ import type {
   OrchestrationMode,
   ProjectNote,
   ProjectRecord,
+  RateLimitEvent,
   ReasoningEffort,
   TaskRecord
 } from '@x-code/shared';
@@ -33,6 +35,7 @@ import { AgentsView } from './components/AgentsView';
 import { AutomationsView } from './components/AutomationsView';
 import { Composer } from './components/Composer';
 import { InspectorDrawer } from './components/InspectorDrawer';
+import { LimitsView } from './components/LimitsView';
 import { MarkdownContent } from './components/MarkdownContent';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar, type ActiveNavView } from './components/Sidebar';
@@ -74,6 +77,9 @@ export const App: React.FC = () => {
   const [liveEvents, setLiveEvents] = useState<Array<{ timestamp: string; label: string; detail: string }>>([]);
   const [projectFiles, setProjectFiles] = useState<string[]>([]);
   const [notes, setNotes] = useState<ProjectNote[]>([]);
+  const [usageSnapshots, setUsageSnapshots] = useState<AgentUsageSnapshot[]>([]);
+  const [rateLimitEvents, setRateLimitEvents] = useState<RateLimitEvent[]>([]);
+  const [loadingUsage, setLoadingUsage] = useState(false);
   const [overlaps, setOverlaps] = useState<Array<{ file: string; taskIds: string[] }>>([]);
   const [terminalOutput, setTerminalOutput] = useState('');
   const [terminalRunning, setTerminalRunning] = useState(false);
@@ -94,7 +100,24 @@ export const App: React.FC = () => {
     [activeView, navIndex]
   );
 
-  // Initial bootstrap
+  const refreshUsage = useCallback(async () => {
+    setLoadingUsage(true);
+    try {
+      const [snaps, evts] = await Promise.all([
+        window.xcodeApi.getUsageSnapshots(),
+        window.xcodeApi.listRateLimitEvents(150)
+      ]);
+      setUsageSnapshots(snaps);
+      setRateLimitEvents(evts);
+    } finally {
+      setLoadingUsage(false);
+    }
+  }, []);
+
+  // Load live usage & rate-limit history on boot
+  useEffect(() => {
+    void refreshUsage();
+  }, [refreshUsage]);
   useEffect(() => {
     const boot = async () => {
       const [sys, agentList, projList, sett, upd, autoList] = await Promise.all([
@@ -183,6 +206,14 @@ export const App: React.FC = () => {
           ...prev.slice(0, 120)
         ]);
         void window.xcodeApi.listAutomations().then(setAutomations);
+      } else if (evt.type === 'rate_limit' && evt.payload) {
+        const re = evt.payload as RateLimitEvent;
+        setRateLimitEvents((prev) => [re, ...prev]);
+        setLiveEvents((prev) => [
+          { timestamp: evt.timestamp, label: `${re.agentName} · 429`, detail: evt.text ?? re.errorText },
+          ...prev.slice(0, 120)
+        ]);
+        void refreshUsage();
       } else if (evt.type === 'install_log' && evt.text) {
         setInstallLogs((prev) => [...prev.slice(-250), evt.text!]);
       } else if (evt.type === 'chunk' && evt.taskId && evt.text) {
@@ -374,6 +405,11 @@ export const App: React.FC = () => {
     return Array.from(map.entries()).filter(([, list]) => list.length > 1);
   }, [tasks]);
 
+  const limitAlertCount = useMemo(
+    () => usageSnapshots.filter((s) => s.status === 'low' || s.status === 'exhausted').length,
+    [usageSnapshots]
+  );
+
   const greetingName = username.charAt(0).toUpperCase() + username.slice(1);
 
   return (
@@ -420,6 +456,7 @@ export const App: React.FC = () => {
               }
             }}
             agents={agents}
+            limitAlertCount={limitAlertCount}
             version={version}
           />
         )}
@@ -474,6 +511,23 @@ export const App: React.FC = () => {
                   setConversations(await window.xcodeApi.listConversations(activeProjectId));
                 }
                 navigateTo('chat');
+              }}
+            />
+          )}
+
+          {activeView === 'limits' && (
+            <LimitsView
+              snapshots={usageSnapshots}
+              events={rateLimitEvents}
+              loading={loadingUsage}
+              onRefresh={refreshUsage}
+              onClearCooldown={async (agentId) => {
+                await window.xcodeApi.clearAgentCooldown(agentId);
+                await refreshUsage();
+              }}
+              onClearEvents={async (agentId) => {
+                await window.xcodeApi.clearRateLimitEvents(agentId);
+                await refreshUsage();
               }}
             />
           )}

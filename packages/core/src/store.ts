@@ -9,6 +9,7 @@ import type {
   MessageRecord,
   ProjectNote,
   ProjectRecord,
+  RateLimitEvent,
   TaskRecord
 } from '@x-code/shared';
 import type { StoredAgentPrefs } from '@x-code/agents';
@@ -139,6 +140,24 @@ export class XCodeStore {
       CREATE TABLE IF NOT EXISTS kv_settings (
         k TEXT PRIMARY KEY,
         v TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS rate_limit_events (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        agent_name TEXT NOT NULL,
+        model TEXT NOT NULL,
+        protocol TEXT NOT NULL,
+        task_id TEXT,
+        error_text TEXT NOT NULL,
+        fallback_agent_id TEXT,
+        fallback_agent_name TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS agent_cooldowns (
+        agent_id TEXT PRIMARY KEY,
+        cooldown_until TEXT NOT NULL
       );
     `);
 
@@ -582,5 +601,87 @@ export class XCodeStore {
 
   deleteAutomation(id: string): void {
     this.db.prepare('DELETE FROM automations WHERE id = ?').run(id);
+  }
+
+  // --- Rate-Limit Events & Cooldowns ---
+  addRateLimitEvent(ev: RateLimitEvent): void {
+    this.db
+      .prepare(
+        `INSERT INTO rate_limit_events (id, agent_id, agent_name, model, protocol, task_id, error_text, fallback_agent_id, fallback_agent_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ev.id,
+        ev.agentId,
+        ev.agentName,
+        ev.model,
+        ev.protocol,
+        ev.taskId ?? null,
+        ev.errorText.slice(0, 1000),
+        ev.fallbackAgentId ?? null,
+        ev.fallbackAgentName ?? null,
+        ev.createdAt
+      );
+  }
+
+  listRateLimitEvents(limit = 100, agentId?: string): RateLimitEvent[] {
+    const rows = (
+      agentId
+        ? this.db
+            .prepare('SELECT * FROM rate_limit_events WHERE agent_id = ? ORDER BY created_at DESC LIMIT ?')
+            .all(agentId, limit)
+        : this.db
+            .prepare('SELECT * FROM rate_limit_events ORDER BY created_at DESC LIMIT ?')
+            .all(limit)
+    ) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      agentId: String(r.agent_id),
+      agentName: String(r.agent_name),
+      model: String(r.model),
+      protocol: String(r.protocol) as RateLimitEvent['protocol'],
+      taskId: r.task_id ? String(r.task_id) : undefined,
+      errorText: String(r.error_text),
+      fallbackAgentId: r.fallback_agent_id ? String(r.fallback_agent_id) : undefined,
+      fallbackAgentName: r.fallback_agent_name ? String(r.fallback_agent_name) : undefined,
+      createdAt: String(r.created_at)
+    }));
+  }
+
+  clearRateLimitEvents(agentId?: string): void {
+    if (agentId) {
+      this.db.prepare('DELETE FROM rate_limit_events WHERE agent_id = ?').run(agentId);
+    } else {
+      this.db.prepare('DELETE FROM rate_limit_events').run();
+    }
+  }
+
+  setAgentCooldown(agentId: string, cooldownUntil: string | null): void {
+    if (!cooldownUntil) {
+      this.db.prepare('DELETE FROM agent_cooldowns WHERE agent_id = ?').run(agentId);
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO agent_cooldowns (agent_id, cooldown_until) VALUES (?, ?)
+         ON CONFLICT(agent_id) DO UPDATE SET cooldown_until = excluded.cooldown_until`
+      )
+      .run(agentId, cooldownUntil);
+  }
+
+  getAgentCooldowns(): Record<string, string> {
+    const rows = this.db.prepare('SELECT agent_id, cooldown_until FROM agent_cooldowns').all() as Array<{
+      agent_id: string;
+      cooldown_until: string;
+    }>;
+    const now = Date.now();
+    const out: Record<string, string> = {};
+    for (const r of rows) {
+      if (new Date(r.cooldown_until).getTime() > now) {
+        out[r.agent_id] = r.cooldown_until;
+      }
+    }
+    return out;
   }
 }

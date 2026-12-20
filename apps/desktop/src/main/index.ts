@@ -171,6 +171,18 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle('notes:delete', (_e, id: string) => engine.deleteNote(id));
 
+  // Usage, Quotas & Rate-Limit History
+  ipcMain.handle('usage:snapshots', () => engine.getUsageSnapshots());
+  ipcMain.handle('usage:events', (_e, limit = 100, agentId?: string) =>
+    engine.listRateLimitEvents(limit, agentId)
+  );
+  ipcMain.handle('usage:clearEvents', (_e, agentId?: string) =>
+    engine.clearRateLimitEvents(agentId)
+  );
+  ipcMain.handle('usage:clearCooldown', (_e, agentId: string) =>
+    engine.clearAgentCooldown(agentId)
+  );
+
   // Automations
   ipcMain.handle('automations:list', (_e, projectId?: string) => engine.listAutomations(projectId));
   ipcMain.handle(

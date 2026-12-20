@@ -5,6 +5,7 @@ import {
   Clock,
   FolderGit2,
   FolderPlus,
+  Gauge,
   LayoutGrid,
   MessageSquare,
   Plus,
@@ -13,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { AgentRecord, ConversationRecord, ProjectRecord } from '@x-code/shared';
 
-export type ActiveNavView = 'chat' | 'automations' | 'agents' | 'settings';
+export type ActiveNavView = 'chat' | 'automations' | 'agents' | 'limits' | 'settings';
 
 interface SidebarProps {
   activeView: ActiveNavView;
@@ -28,6 +29,7 @@ interface SidebarProps {
   onNewConversation: () => void;
   onDeleteConversation: (id: string) => void;
   agents: AgentRecord[];
+  limitAlertCount: number;
   version: string;
 }
 
@@ -44,6 +46,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onNewConversation,
   onDeleteConversation,
   agents,
+  limitAlertCount,
   version
 }) => {
   const [projectsOpen, setProjectsOpen] = useState(true);
@@ -95,6 +98,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="text-[11px] px-1.5 py-0.5 rounded-md bg-white/[0.06] text-zinc-300 tabular-nums">
             {activeAgentCount}/{installedCount}
           </span>
+        </button>
+
+        <button
+          onClick={() => onSelectView('limits')}
+          className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] transition-colors ${
+            activeView === 'limits'
+              ? 'bg-white/[0.09] text-white font-medium'
+              : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
+          }`}
+        >
+          <span className="flex items-center gap-2.5">
+            <Gauge className="w-4 h-4 shrink-0" />
+            <span>Limits & Quotas</span>
+          </span>
+          {limitAlertCount > 0 && (
+            <span className="text-[10.5px] px-1.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/35 text-amber-300 tabular-nums">
+              {limitAlertCount}!
+            </span>
+          )}
         </button>
       </div>
 

@@ -108,6 +108,42 @@ test('Cron scheduler expression matcher evaluates schedules accurately', () => {
   assert.equal(matchesCron('invalid cron', sample), false);
 });
 
+test('Rate-limit events and cooldowns persist in SQLite and clear cleanly', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xcode-rl-test-'));
+  const dbPath = path.join(tmpDir, 'test.sqlite');
+  const engine = new XCodeEngine(dbPath);
+  await engine.init();
+
+  engine.store.addRateLimitEvent({
+    id: 'rl-1',
+    agentId: 'antigravity',
+    agentName: 'Antigravity',
+    model: 'gemini-4-neon-high',
+    protocol: 'cli',
+    errorText: 'HTTP 429 quota exceeded',
+    fallbackAgentId: 'devin',
+    fallbackAgentName: 'Devin',
+    createdAt: new Date().toISOString()
+  });
+
+  const future = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  engine.store.setAgentCooldown('antigravity', future);
+
+  const events = engine.listRateLimitEvents(20, 'antigravity');
+  assert.equal(events.length, 1);
+  assert.equal(events[0].fallbackAgentId, 'devin');
+  assert.ok(engine.store.getAgentCooldowns().antigravity);
+
+  engine.clearAgentCooldown('antigravity');
+  assert.equal(engine.store.getAgentCooldowns().antigravity, undefined);
+
+  engine.clearRateLimitEvents('antigravity');
+  assert.equal(engine.listRateLimitEvents(20, 'antigravity').length, 0);
+
+  engine.close();
+  await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
 test('Safe agent discovery detects local CLIs without spawning GUI apps', async () => {
   const found = await discoverAllAgents();
   const freebuff = found.find((a) => a.id === 'freebuff');

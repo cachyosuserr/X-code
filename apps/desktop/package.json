@@ -1,6 +1,6 @@
 {
   "name": "@x-code/desktop",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "type": "module",
   "main": "./dist/main/index.js",
   "author": "cachyosuserr <cachyosuserr@gmail.com>",

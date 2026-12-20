@@ -2,6 +2,7 @@ import type {
   AgentRecord,
   AgentStreamEvent,
   AgentUpdatePatch,
+  AgentUsageSnapshot,
   AppSettings,
   AppUpdateStatus,
   AutomationRecord,
@@ -12,6 +13,7 @@ import type {
   OrchestrationMode,
   ProjectNote,
   ProjectRecord,
+  RateLimitEvent,
   SendPromptRequest,
   TaskRecord
 } from '@x-code/shared';
@@ -76,6 +78,11 @@ export interface XCodeBridgeApi {
   listNotes: (projectId: string) => Promise<ProjectNote[]>;
   saveNote: (projectId: string, key: string, content: string) => Promise<ProjectNote>;
   deleteNote: (id: string) => Promise<void>;
+
+  getUsageSnapshots: () => Promise<AgentUsageSnapshot[]>;
+  listRateLimitEvents: (limit?: number, agentId?: string) => Promise<RateLimitEvent[]>;
+  clearRateLimitEvents: (agentId?: string) => Promise<void>;
+  clearAgentCooldown: (agentId: string) => Promise<void>;
 
   listAutomations: (projectId?: string) => Promise<AutomationRecord[]>;
   saveAutomation: (
