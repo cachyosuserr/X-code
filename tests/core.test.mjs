@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { discoverAllAgents } from '../packages/agents/dist/index.js';
 import {
   assessPatchRisk,
+  buildConversationContext,
   captureWorktreeDiff,
   cleanupWorktree,
   createTaskWorktree,
@@ -264,4 +265,35 @@ test('SQLite store updates task agent/model/protocol on conflict and cascades pr
     engine.close();
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('buildConversationContext formats recent turns, skips system messages, and respects size limits', () => {
+  const now = new Date().toISOString();
+  const empty = buildConversationContext([
+    { id: 's1', conversationId: 'c1', senderRole: 'system', content: 'status', createdAt: now }
+  ]);
+  assert.equal(empty, '');
+
+  const ctx = buildConversationContext(
+    [
+      { id: '1', conversationId: 'c1', senderRole: 'user', content: 'First question', createdAt: now },
+      { id: 's2', conversationId: 'c1', senderRole: 'system', content: 'ignored system notice', createdAt: now },
+      {
+        id: '2',
+        conversationId: 'c1',
+        senderRole: 'chief',
+        agentId: 'claude',
+        agentName: 'Claude Code',
+        content: 'A'.repeat(200),
+        createdAt: now
+      },
+      { id: '3', conversationId: 'c1', senderRole: 'user', content: 'Follow-up request', createdAt: now }
+    ],
+    { maxCharsPerMessage: 60, maxTotalChars: 400 }
+  );
+
+  assert.doesNotMatch(ctx, /ignored system notice/);
+  assert.match(ctx, /\[Kullanıcı\]:\nFirst question/);
+  assert.match(ctx, /\[Şef · Claude Code\]:\nA{60}\n\.\.\. \[kısaltıldı\]/);
+  assert.match(ctx, /\[Kullanıcı\]:\nFollow-up request/);
 });

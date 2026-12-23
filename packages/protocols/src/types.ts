@@ -16,6 +16,7 @@ export interface AcpPermissionRequest {
 export interface ProtocolExecutionRequest {
   agent: AgentRecord;
   prompt: string;
+  attachedImages?: string[];
   cwd: string;
   model?: string;
   effort?: ReasoningEffort;

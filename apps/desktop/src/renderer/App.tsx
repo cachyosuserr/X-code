@@ -593,8 +593,12 @@ export const App: React.FC = () => {
           {activeView === 'settings' && settings && (
             <SettingsView
               settings={settings}
+              agents={agents}
               onSaveSettings={async (patch) => {
-                setSettings(await window.xcodeApi.saveSettings(patch));
+                const saved = await window.xcodeApi.saveSettings(patch);
+                setSettings(saved);
+                if (patch.defaultIsolation) setIsolationMode(saved.defaultIsolation);
+                if (patch.defaultApproval) setApprovalMode(saved.defaultApproval);
               }}
               updateStatus={updateStatus}
               onCheckUpdate={async () => {
@@ -692,18 +696,29 @@ export const App: React.FC = () => {
                             ? Math.max(0, Math.floor((nowTick - new Date(t.startedAt).getTime()) / 1000))
                             : 0;
                           return (
-                            <button
+                            <div
                               key={t.id}
-                              onClick={() => {
-                                setSelectedTaskId(t.id);
-                                setInspectorOpen(true);
-                              }}
-                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.06] text-[11.5px] text-zinc-200 hover:bg-white/[0.12]"
+                              className="inline-flex items-center rounded-md bg-white/[0.06] overflow-hidden"
                             >
-                              <span>{t.agentName}</span>
-                              <span className="text-[10px] font-mono uppercase text-sky-300">{t.protocol}</span>
-                              <span className="text-[10px] font-mono text-zinc-400 tabular-nums">{elapsedSec}s</span>
-                            </button>
+                              <button
+                                onClick={() => {
+                                  setSelectedTaskId(t.id);
+                                  setInspectorOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[11.5px] text-zinc-200 hover:bg-white/[0.12]"
+                              >
+                                <span>{t.agentName}</span>
+                                <span className="text-[10px] font-mono uppercase text-sky-300">{t.protocol}</span>
+                                <span className="text-[10px] font-mono text-zinc-400 tabular-nums">{elapsedSec}s</span>
+                              </button>
+                              <button
+                                onClick={() => void window.xcodeApi.cancelTask(t.id)}
+                                title={`${t.agentName} görevini iptal et`}
+                                className="px-1.5 py-0.5 text-zinc-400 hover:text-red-300 hover:bg-red-500/20 transition-colors"
+                              >
+                                <XCircle className="w-3 h-3" />
+                              </button>
+                            </div>
                           );
                         })}
                       </div>
@@ -1002,6 +1017,9 @@ export const App: React.FC = () => {
               setTerminalRunning(true);
               await window.xcodeApi.runTerminalCommand(cmd, activeProjectId ?? undefined);
             }}
+            onSendTerminalInput={async (data) => {
+              await window.xcodeApi.sendTerminalInput(data);
+            }}
             onStopTerminal={async () => {
               await window.xcodeApi.stopTerminalCommand();
               setTerminalRunning(false);
@@ -1010,6 +1028,12 @@ export const App: React.FC = () => {
             onApprove={handleApproveTask}
             onReject={async (taskId) => {
               await window.xcodeApi.rejectTask(taskId);
+              if (activeConversationId) {
+                setTasks(await window.xcodeApi.listTasks({ conversationId: activeConversationId }));
+              }
+            }}
+            onCancel={async (taskId) => {
+              await window.xcodeApi.cancelTask(taskId);
               if (activeConversationId) {
                 setTasks(await window.xcodeApi.listTasks({ conversationId: activeConversationId }));
               }

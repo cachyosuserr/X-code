@@ -78,6 +78,7 @@ export interface XCodeBridgeApi {
   synthesizeArena: (batchId: string, chiefAgentId: string) => Promise<TaskRecord>;
 
   runTerminalCommand: (command: string, projectId?: string) => Promise<{ ok: boolean; error?: string }>;
+  sendTerminalInput: (data: string) => Promise<{ ok: boolean; error?: string }>;
   stopTerminalCommand: () => Promise<void>;
 
   listNotes: (projectId: string) => Promise<ProjectNote[]>;

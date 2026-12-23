@@ -17,7 +17,7 @@ export class TerminalRunner {
     const child = spawn('bash', ['-lc', trimmed], {
       cwd,
       env: { ...process.env, NO_COLOR: '1' },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
       detached: true
     });
     this.active = child;
@@ -25,6 +25,7 @@ export class TerminalRunner {
     const clean = (buf: Buffer) =>
       buf.toString('utf8').replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
 
+    child.stdin?.on('error', () => undefined);
     child.stdout.on('data', (buf: Buffer) => this.onOutput(clean(buf)));
     child.stderr.on('data', (buf: Buffer) => this.onOutput(clean(buf)));
     child.once('error', (err) => {
@@ -39,10 +40,24 @@ export class TerminalRunner {
     return { ok: true };
   }
 
+  write(input: string): { ok: boolean; error?: string } {
+    if (!this.active || !this.active.stdin || this.active.stdin.destroyed) {
+      return { ok: false, error: 'Çalışan komut yok.' };
+    }
+    this.active.stdin.write(`${input}\n`);
+    this.onOutput(`> ${input}\n`);
+    return { ok: true };
+  }
+
   stop(): void {
     if (!this.active) return;
     const child = this.active;
     this.active = null;
+    try {
+      child.stdin?.end();
+    } catch {
+      // ignore
+    }
     killProcessTree(child);
     this.onOutput('\n[Durduruldu]\n', true);
   }

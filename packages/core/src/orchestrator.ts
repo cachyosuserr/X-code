@@ -130,6 +130,40 @@ async function walkProjectFiles(rootDir: string, maxFiles = 600): Promise<string
   return results.sort();
 }
 
+export function buildConversationContext(
+  messages: MessageRecord[],
+  opts: { maxTurns?: number; maxCharsPerMessage?: number; maxTotalChars?: number } = {}
+): string {
+  const maxTurns = opts.maxTurns ?? 12;
+  const maxCharsPerMessage = opts.maxCharsPerMessage ?? 2400;
+  const maxTotalChars = opts.maxTotalChars ?? 12_000;
+
+  const relevant = messages.filter((m) => m.senderRole !== 'system' && m.content.trim()).slice(-maxTurns);
+  if (relevant.length === 0) return '';
+
+  const selected: string[] = [];
+  let totalChars = 0;
+
+  for (let i = relevant.length - 1; i >= 0; i--) {
+    const m = relevant[i];
+    const speaker =
+      m.senderRole === 'user'
+        ? 'Kullanıcı'
+        : m.senderRole === 'chief'
+          ? `Şef · ${m.agentName ?? m.agentId ?? 'AI'}`
+          : `Ajan · ${m.agentName ?? m.agentId ?? 'AI'}`;
+    const raw = m.content.trim();
+    const clipped =
+      raw.length > maxCharsPerMessage ? `${raw.slice(0, maxCharsPerMessage)}\n... [kısaltıldı]` : raw;
+    const entry = `[${speaker}]:\n${clipped}`;
+    if (selected.length > 0 && totalChars + entry.length + 2 > maxTotalChars) break;
+    selected.push(entry);
+    totalChars += entry.length + 2;
+  }
+
+  return selected.reverse().join('\n\n');
+}
+
 async function buildEnrichedPrompt(
   projectPath: string,
   rawPrompt: string,
@@ -589,6 +623,9 @@ export class XCodeEngine extends EventEmitter {
     };
     this.store.saveConversation(updatedConv);
 
+    const priorMessages = this.store.listMessages(conv.id);
+    const historyBlock = buildConversationContext(priorMessages);
+
     const userMessage: MessageRecord = {
       id: crypto.randomUUID(),
       conversationId: conv.id,
@@ -613,12 +650,19 @@ export class XCodeEngine extends EventEmitter {
       req.attachedImages
     );
     const sharedNotes = this.store.listNotes(project.id);
-    const enrichedPrompt =
-      sharedNotes.length > 0
-        ? `${baseEnrichedPrompt}\n\nPaylaşımlı Proje Hafızası (Kurallar & Mimari Notlar):\n${sharedNotes
-            .map((n) => `- [${n.key}]: ${n.content}`)
-            .join('\n')}`
-        : baseEnrichedPrompt;
+    const promptParts: string[] = [];
+    if (historyBlock) {
+      promptParts.push(`Önceki Konuşma Geçmişi (bağlam için):\n${historyBlock}`);
+    }
+    promptParts.push(baseEnrichedPrompt);
+    if (sharedNotes.length > 0) {
+      promptParts.push(
+        `Paylaşımlı Proje Hafızası (Kurallar & Mimari Notlar):\n${sharedNotes
+          .map((n) => `- [${n.key}]: ${n.content}`)
+          .join('\n')}`
+      );
+    }
+    const enrichedPrompt = promptParts.join('\n\n');
 
     const enabledPool = this.agents.filter(
       (a) => a.enabled && a.status === 'installed' && a.role !== 'disabled'
@@ -638,6 +682,7 @@ export class XCodeEngine extends EventEmitter {
         model: targetId === req.chiefAgentId ? req.chiefModel : targetAgent?.selectedModel,
         effort: targetId === req.chiefAgentId ? req.chiefEffort : targetAgent?.selectedEffort,
         prompt: enrichedPrompt,
+        attachedImages: req.attachedImages,
         kind: 'chief',
         isolationMode: req.isolationMode,
         approvalMode: req.approvalMode
@@ -683,6 +728,7 @@ export class XCodeEngine extends EventEmitter {
           model: member.selectedModel,
           effort: member.selectedEffort,
           prompt: proposalPrompt,
+          attachedImages: req.attachedImages,
           kind: 'reviewer',
           isolationMode: 'local',
           approvalMode: 'plan',
@@ -741,6 +787,7 @@ export class XCodeEngine extends EventEmitter {
         model: implementerId === req.chiefAgentId ? req.chiefModel : undefined,
         effort: implementerId === req.chiefAgentId ? req.chiefEffort : undefined,
         prompt: enrichedPrompt,
+        attachedImages: req.attachedImages,
         kind: 'worker',
         isolationMode: 'worktree',
         approvalMode: req.approvalMode
@@ -821,6 +868,7 @@ export class XCodeEngine extends EventEmitter {
           model: worker.selectedModel,
           effort: worker.selectedEffort,
           prompt: enrichedPrompt,
+          attachedImages: req.attachedImages,
           kind: req.mode === 'arena' ? 'arena' : 'broadcast',
           isolationMode: 'worktree',
           approvalMode: req.approvalMode
@@ -850,18 +898,12 @@ export class XCodeEngine extends EventEmitter {
             .join('\n')
         : '(Şu an başka aktif yardımcı ajan yok — görevi doğrudan kendin tamamla.)';
 
-    const notes = this.store.listNotes(project.id);
-    const notesBlock =
-      notes.length > 0
-        ? `\nProje Notları:\n${notes.map((n) => `- [${n.key}]: ${n.content}`).join('\n')}\n`
-        : '';
-
     const chiefPrompt = [
       'Sen X-code Orkestra Şefi (Conductor) olarak görev yapıyorsun.',
       'Yalnızca bulunduğun çalışma dizininde (projenin izole kopyası) çalış; değişiklikler kullanıcı onayıyla ana projeye aktarılır.',
       'Aktif Yardımcı AI Ajanları ve Uzmanlık Alanları:',
       workerSummary,
-      notesBlock,
+      '',
       'Eğer işi yardımcı ajanların uzmanlıklarına göre bölmek istiyorsan, cevabında aşağıdaki JSON blok formatını kullanabilirsin (X-code bunları izole git worktree + bwrap sandbox içinde paralel çalıştırır):',
       '```xcode-delegate',
       '[{"agentId": "devin", "prompt": "Alt görev açıklaması"}]',
@@ -878,6 +920,7 @@ export class XCodeEngine extends EventEmitter {
       model: req.chiefModel,
       effort: req.chiefEffort,
       prompt: chiefPrompt,
+      attachedImages: req.attachedImages,
       kind: 'chief',
       isolationMode: req.isolationMode,
       approvalMode: req.approvalMode,
@@ -980,6 +1023,7 @@ export class XCodeEngine extends EventEmitter {
     model?: string;
     effort?: AgentRecord['selectedEffort'];
     prompt: string;
+    attachedImages?: string[];
     kind: TaskRecord['kind'];
     isolationMode: IsolationMode;
     approvalMode: ApprovalMode;
@@ -1153,6 +1197,7 @@ export class XCodeEngine extends EventEmitter {
       const execReq: ProtocolExecutionRequest = {
         agent,
         prompt: opts.prompt,
+        attachedImages: opts.attachedImages,
         cwd: worktreePath,
         model: task.model,
         effort: opts.effort ?? agent.selectedEffort,

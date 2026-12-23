@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  buildAcpPromptBlocks,
   detectRateLimit,
   executeWithProtocolNegotiation,
   extractStreamJsonChunk,
@@ -166,4 +167,76 @@ test('Antigravity stream events yield text, tool calls, and a final result', () 
   assert.equal(step({ state: 'ACTIVE', step_type: 'tool', tool_name: 'write_file' }).toolName, 'write_file');
   assert.equal(step({ state: 'DONE', step_type: 'tool', tool_name: 'write_file' }).toolName, undefined);
   assert.deepEqual(extractStreamJsonChunk({ event: 'result', result: { response: 'OK' } }), { text: 'OK', final: true });
+});
+
+test('ACP sends multimodal image blocks only when agent advertises image prompt capability', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xcode-acp-img-test-'));
+  const imgPath = path.join(tmpDir, 'sample.png');
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  await fs.writeFile(imgPath, pngBytes);
+
+  const blocksSupported = await buildAcpPromptBlocks('Inspect UI', [imgPath], true);
+  assert.equal(blocksSupported.length, 2);
+  assert.equal(blocksSupported[1].type, 'image');
+  assert.equal(blocksSupported[1].mimeType, 'image/png');
+  assert.equal(blocksSupported[1].data, pngBytes.toString('base64'));
+
+  const blocksUnsupported = await buildAcpPromptBlocks('Inspect UI', [imgPath], false);
+  assert.equal(blocksUnsupported.length, 1);
+
+  const mockServer = path.join(tmpDir, 'mock-vision-acp.mjs');
+  await fs.writeFile(
+    mockServer,
+    `#!/usr/bin/env node
+import readline from 'node:readline';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-vision' } });
+  } else if (msg.method === 'session/prompt') {
+    const types = (msg.params.prompt || []).map((b) => b.type + (b.mimeType ? ':' + b.mimeType : '')).join(',');
+    send({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: types } } } });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+    { mode: 0o755 }
+  );
+
+  const res = await runAcpSession({
+    agent: {
+      id: 'mock-vision',
+      name: 'Mock Vision',
+      vendor: 'Test',
+      description: '',
+      accentColor: '#fff',
+      enabled: true,
+      role: 'chief_worker',
+      preferredProtocol: 'acp',
+      availableProtocols: ['acp'],
+      status: 'installed',
+      authStatus: 'authenticated',
+      acpBinaryPath: mockServer,
+      updateAvailable: false,
+      models: ['default'],
+      modelOptions: [{ id: 'default', label: 'Default' }],
+      selectedModel: 'default',
+      selectedEffort: 'default',
+      supportsEffort: false,
+      specialties: [],
+      fallbackPriority: 1,
+      installSpec: { kind: 'info_only', docsUrl: 'https://example.com' }
+    },
+    prompt: 'Describe',
+    attachedImages: [imgPath],
+    cwd: tmpDir,
+    approvalMode: 'safe'
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.text, 'text,image:image/png');
+  await fs.rm(tmpDir, { recursive: true, force: true });
 });

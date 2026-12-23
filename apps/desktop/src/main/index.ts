@@ -203,6 +203,7 @@ function registerIpcHandlers(): void {
     const cwd = project?.path ?? process.cwd();
     return terminalRunner.run(command, cwd);
   });
+  ipcMain.handle('terminal:input', (_e, data: string) => terminalRunner.write(data));
   ipcMain.handle('terminal:stop', () => {
     terminalRunner.stop();
   });

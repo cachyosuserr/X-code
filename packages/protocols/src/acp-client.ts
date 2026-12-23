@@ -107,6 +107,43 @@ export function matchAcpModel(requested: string, available: string[]): { value: 
   return value ? { value, effort: efforts[0] } : null;
 }
 
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
+};
+
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+export async function buildAcpPromptBlocks(
+  prompt: string,
+  attachedImages?: string[],
+  supportsImages = true
+): Promise<Array<Record<string, unknown>>> {
+  const blocks: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }];
+  if (!supportsImages || !attachedImages || attachedImages.length === 0) return blocks;
+
+  for (const imgPath of attachedImages.slice(0, 6)) {
+    const mimeType = IMAGE_MIME_BY_EXT[path.extname(imgPath).toLowerCase()];
+    if (!mimeType) continue;
+    try {
+      const stat = await fs.stat(imgPath);
+      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_IMAGE_BYTES) continue;
+      const buf = await fs.readFile(imgPath);
+      blocks.push({
+        type: 'image',
+        mimeType,
+        data: buf.toString('base64')
+      });
+    } catch {
+      // skip unreadable image; text fallback already includes path
+    }
+  }
+  return blocks;
+}
+
 export function resolveAcpCommand(req: ProtocolExecutionRequest): { command: string; args: string[] } | null {
   const catalog = getCatalogEntry(req.agent.id);
   if (req.agent.acpBinaryPath) {
@@ -442,7 +479,7 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
   resetIdle();
   try {
     req.onStatus?.(`ACP başlatılıyor (${req.agent.name})...`);
-    await sendRequest(
+    const initRes = await sendRequest(
       'initialize',
       {
         protocolVersion: 1,
@@ -454,6 +491,9 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
       },
       25_000
     );
+    const agentCaps = (initRes.agentCapabilities ?? {}) as Record<string, unknown>;
+    const promptCaps = (agentCaps.promptCapabilities ?? {}) as Record<string, unknown>;
+    const supportsImages = Boolean(promptCaps.image);
 
     const mcpServers = (req.mcpServers ?? []).map((srv) => ({
       name: srv.name,
@@ -478,11 +518,12 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
     await applyModelAndEffort(sessionRes);
 
     req.onStatus?.(`ACP oturumu aktif (${sessionId.slice(0, 8)})`);
+    const promptBlocks = await buildAcpPromptBlocks(req.prompt, req.attachedImages, supportsImages);
     const promptRes = await sendRequest(
       'session/prompt',
       {
         sessionId,
-        prompt: [{ type: 'text', text: req.prompt }]
+        prompt: promptBlocks
       },
       0
     );

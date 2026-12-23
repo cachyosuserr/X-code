@@ -28,10 +28,12 @@ interface InspectorDrawerProps {
   terminalOutput: string;
   terminalRunning: boolean;
   onRunTerminal: (command: string) => Promise<void>;
+  onSendTerminalInput: (data: string) => Promise<void>;
   onStopTerminal: () => Promise<void>;
   onClearTerminal: () => void;
   onApprove: (taskId: string) => Promise<void>;
   onReject: (taskId: string) => Promise<void>;
+  onCancel?: (taskId: string) => Promise<void>;
   onReview: (taskId: string, reviewerAgentId: string) => Promise<void>;
   onRevise: (taskId: string, instructions: string) => Promise<void>;
   onClose: () => void;
@@ -57,10 +59,12 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   terminalOutput,
   terminalRunning,
   onRunTerminal,
+  onSendTerminalInput,
   onStopTerminal,
   onClearTerminal,
   onApprove,
   onReject,
+  onCancel,
   onReview,
   onRevise,
   onClose
@@ -250,22 +254,43 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
               value={termInput}
               onChange={(e) => setTermInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && termInput.trim()) {
-                  void onRunTerminal(termInput.trim());
-                  setTermInput('');
+                if (e.key === 'Enter') {
+                  if (terminalRunning) {
+                    void onSendTerminalInput(termInput);
+                    setTermInput('');
+                  } else if (termInput.trim()) {
+                    void onRunTerminal(termInput.trim());
+                    setTermInput('');
+                  }
                 }
               }}
-              placeholder="Komut yaz (ör. npm run build, git diff)..."
+              placeholder={
+                terminalRunning
+                  ? 'Çalışan komuta girdi gönder (Enter)...'
+                  : 'Komut yaz (ör. npm run build, git diff)...'
+              }
               className="flex-1 bg-[#0e0e11] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[12px] font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-[#258cf4]/50"
             />
             {terminalRunning ? (
-              <button
-                onClick={() => void onStopTerminal()}
-                title="Durdur"
-                className="p-2 rounded-lg bg-red-500/80 hover:bg-red-500 text-white"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-              </button>
+              <>
+                <button
+                  onClick={() => {
+                    void onSendTerminalInput(termInput);
+                    setTermInput('');
+                  }}
+                  title="Girdi Gönder (stdin)"
+                  className="p-2 rounded-lg bg-[#258cf4] hover:bg-[#3b9cff] text-white"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => void onStopTerminal()}
+                  title="Durdur"
+                  className="p-2 rounded-lg bg-red-500/80 hover:bg-red-500 text-white"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                </button>
+              </>
             ) : (
               <button
                 onClick={() => {
@@ -388,6 +413,26 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                   </div>
                 )}
 
+                {selected.status === 'running' && onCancel && (
+                  <div className="pt-1">
+                    <button
+                      onClick={async () => {
+                        setBusyAction('cancel');
+                        try {
+                          await onCancel(selected.id);
+                        } finally {
+                          setBusyAction(null);
+                        }
+                      }}
+                      disabled={busyAction !== null}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[12px] font-medium disabled:opacity-40"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>{busyAction === 'cancel' ? 'İptal ediliyor...' : 'Görevi İptal Et'}</span>
+                    </button>
+                  </div>
+                )}
+
                 {selected.status === 'awaiting_approval' && (
                   <div className="flex items-center gap-2 pt-1">
                     <button
@@ -472,7 +517,27 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     </pre>
                   )}
 
-                  {selected.status === 'awaiting_approval' && (
+                  {selected.status === 'running' && onCancel && (
+                  <div className="pt-1">
+                    <button
+                      onClick={async () => {
+                        setBusyAction('cancel');
+                        try {
+                          await onCancel(selected.id);
+                        } finally {
+                          setBusyAction(null);
+                        }
+                      }}
+                      disabled={busyAction !== null}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[12px] font-medium disabled:opacity-40"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>{busyAction === 'cancel' ? 'İptal ediliyor...' : 'Görevi İptal Et'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {selected.status === 'awaiting_approval' && (
                     <div className="flex gap-1.5 pt-1">
                       <input
                         value={reviseText}

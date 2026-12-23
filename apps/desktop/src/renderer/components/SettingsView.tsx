@@ -1,17 +1,28 @@
 import React from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   Download,
   ExternalLink,
+  ListOrdered,
   RefreshCw,
   RotateCw,
   ShieldCheck,
   Terminal
 } from 'lucide-react';
-import { APP_VERSION, type AppSettings, type AppUpdateStatus } from '@x-code/shared';
+import {
+  APP_VERSION,
+  type AgentRecord,
+  type AppSettings,
+  type AppUpdateStatus,
+  type ApprovalMode,
+  type IsolationMode
+} from '@x-code/shared';
 
 interface SettingsViewProps {
   settings: AppSettings;
+  agents: AgentRecord[];
   onSaveSettings: (patch: Partial<AppSettings>) => Promise<void>;
   updateStatus: AppUpdateStatus | null;
   onCheckUpdate: () => Promise<void>;
@@ -23,6 +34,7 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  agents,
   onSaveSettings,
   updateStatus,
   onCheckUpdate,
@@ -31,6 +43,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   bwrapAvailable,
   isPackaged
 }) => {
+  const knownIds = agents.map((a) => a.id);
+  const orderedIds = [
+    ...settings.fallbackOrder.filter((id) => knownIds.length === 0 || knownIds.includes(id)),
+    ...knownIds.filter((id) => !settings.fallbackOrder.includes(id))
+  ];
+
+  const moveFallback = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= orderedIds.length) return;
+    const next = [...orderedIds];
+    const [item] = next.splice(index, 1);
+    next.splice(nextIdx, 0, item);
+    void onSaveSettings({ fallbackOrder: next });
+  };
   return (
     <div className="h-full overflow-y-auto px-8 py-6 max-w-3xl mx-auto space-y-6">
       <div>
@@ -183,6 +209,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1">
+            <label className="text-[12px] text-zinc-400">Varsayılan İzolasyon Modu</label>
+            <select
+              value={settings.defaultIsolation}
+              onChange={(e) => void onSaveSettings({ defaultIsolation: e.target.value as IsolationMode })}
+              className="w-full bg-[#0e0e11] border border-white/[0.08] rounded-lg px-3 py-1.5 text-[12.5px] text-zinc-100"
+            >
+              <option value="worktree">Isolated Worktrees (Önerilen)</option>
+              <option value="local">Local Checkout</option>
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label className="text-[12px] text-zinc-400">Varsayılan Onay Politikası</label>
+            <select
+              value={settings.defaultApproval}
+              onChange={(e) => void onSaveSettings({ defaultApproval: e.target.value as ApprovalMode })}
+              className="w-full bg-[#0e0e11] border border-white/[0.08] rounded-lg px-3 py-1.5 text-[12.5px] text-zinc-100"
+            >
+              <option value="safe">Safe (İşlem Bazlı Onay)</option>
+              <option value="plan">Plan (Salt-Okunur)</option>
+              <option value="turbo">Turbo (Tam Otonom)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-1">
             <label className="text-[12px] text-zinc-400">Paralel İşçi Limiti</label>
             <input
               type="number"
@@ -208,6 +260,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="w-full bg-[#0e0e11] border border-white/[0.08] rounded-lg px-3 py-1.5 text-[12.5px] text-zinc-100"
             />
           </div>
+        </div>
+      </section>
+
+      {/* Rate-Limit Fallback Priority Order */}
+      <section className="rounded-xl bg-[#151519] border border-white/[0.08] p-5 space-y-3">
+        <div>
+          <h2 className="text-[14.5px] font-semibold text-white flex items-center gap-2">
+            <ListOrdered className="w-4 h-4 text-amber-400" />
+            <span>429 / Kota Sınırı Yedek Ajan Sırası</span>
+          </h2>
+          <p className="text-[12px] text-zinc-400 mt-0.5">
+            Bir ajan kota sınırına takıldığında X-code otomatik olarak aşağıdaki sırada ilk müsait aktif ajana geçer.
+          </p>
+        </div>
+
+        <div className="space-y-1.5">
+          {orderedIds.map((id, idx) => {
+            const agent = agents.find((a) => a.id === id);
+            return (
+              <div
+                key={id}
+                className="flex items-center justify-between gap-2 rounded-lg bg-[#0f0f12] border border-white/[0.06] px-3 py-2 text-[12px]"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-[11px] font-mono text-zinc-500 w-5">{idx + 1}.</span>
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: agent?.accentColor ?? '#71717a' }}
+                  />
+                  <span className="text-zinc-200 font-medium truncate">{agent?.name ?? id}</span>
+                  {agent && (
+                    <span className="text-[10.5px] text-zinc-500">
+                      {agent.status === 'installed' ? (agent.enabled ? 'Aktif' : 'Devre Dışı') : 'Kurulu Değil'}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    disabled={idx === 0}
+                    onClick={() => moveFallback(idx, -1)}
+                    title="Yukarı Taşı"
+                    className="p-1 rounded bg-white/[0.05] hover:bg-white/[0.12] text-zinc-300 disabled:opacity-30"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    disabled={idx === orderedIds.length - 1}
+                    onClick={() => moveFallback(idx, 1)}
+                    title="Aşağı Taşı"
+                    className="p-1 rounded bg-white/[0.05] hover:bg-white/[0.12] text-zinc-300 disabled:opacity-30"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </section>
     </div>

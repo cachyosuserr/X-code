@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('xcodeApi', {
   // Built-in Terminal
   runTerminalCommand: (command, projectId) =>
     ipcRenderer.invoke('terminal:run', command, projectId),
+  sendTerminalInput: (data) => ipcRenderer.invoke('terminal:input', data),
   stopTerminalCommand: () => ipcRenderer.invoke('terminal:stop'),
 
   // Shared Project Memory
