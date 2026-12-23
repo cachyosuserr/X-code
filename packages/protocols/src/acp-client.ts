@@ -4,7 +4,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { getCatalogEntry } from '@x-code/shared';
 import {
-  detectRateLimit,
+  isRateLimitedRun,
+  type AcpPermissionRequest,
   type ProtocolExecutionRequest,
   type ProtocolExecutionResult
 } from './types.js';
@@ -21,18 +22,89 @@ interface JsonRpcMessage {
 interface PendingRpc {
   resolve: (value: Record<string, unknown>) => void;
   reject: (reason: Error) => void;
-  timer: NodeJS.Timeout;
+  timer?: NodeJS.Timeout;
 }
 
-function resolveInsideCwd(cwd: string, targetPath: string): string {
-  const resolved = path.isAbsolute(targetPath)
-    ? path.resolve(targetPath)
-    : path.resolve(cwd, targetPath);
-  const rel = path.relative(cwd, resolved);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+function isInside(parent: string, target: string): boolean {
+  const rel = path.relative(parent, target);
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+async function realpathAllowMissing(target: string): Promise<string> {
+  try {
+    return await fs.realpath(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    const isDanglingLink = await fs.lstat(target).then(
+      () => true,
+      () => false
+    );
+    if (isDanglingLink) throw new Error(`Dangling symlink: ${target}`);
+    return path.join(await realpathAllowMissing(path.dirname(target)), path.basename(target));
+  }
+}
+
+export async function resolveInsideCwd(cwd: string, targetPath: string, deniedPaths: string[] = []): Promise<string> {
+  const resolved = await realpathAllowMissing(path.resolve(cwd, targetPath));
+  if (!isInside(await fs.realpath(cwd), resolved)) {
     throw new Error(`Path escapes workspace boundary: ${targetPath}`);
   }
+  if (deniedPaths.some((denied) => isInside(denied, resolved))) {
+    throw new Error(`Access denied to sensitive path: ${targetPath}`);
+  }
   return resolved;
+}
+
+function parsePermissionRequest(params: Record<string, unknown> = {}): AcpPermissionRequest {
+  const call = (params.toolCall ?? {}) as Record<string, unknown>;
+  const input = (call.rawInput ?? {}) as Record<string, unknown>;
+  const command = Array.isArray(input.command) ? input.command.join(' ') : input.command;
+  const detail =
+    typeof command === 'string' ? command : Object.keys(input).length > 0 ? JSON.stringify(input, null, 2) : undefined;
+  const locations = Array.isArray(call.locations) ? (call.locations as Array<{ path?: unknown }>) : [];
+  const diffs = Array.isArray(call.content) ? (call.content as Array<{ type?: string; path?: unknown }>) : [];
+  const paths = [...locations, ...diffs.filter((c) => c.type === 'diff')].map((entry) => entry.path);
+  return {
+    title: String(call.title ?? call.toolCallId ?? 'tool'),
+    kind: String(call.kind ?? 'other'),
+    detail,
+    locations: [...new Set(paths.filter((p): p is string => typeof p === 'string'))]
+  };
+}
+
+interface AcpSelectOption {
+  id: string;
+  category?: string;
+  currentValue?: string;
+  values: string[];
+}
+
+function parseConfigOptions(result: Record<string, unknown>): AcpSelectOption[] {
+  if (!Array.isArray(result.configOptions)) return [];
+  return (result.configOptions as Array<Record<string, unknown>>).map((option) => ({
+    id: String(option.id),
+    category: typeof option.category === 'string' ? option.category : undefined,
+    currentValue: typeof option.currentValue === 'string' ? option.currentValue : undefined,
+    // Options are either flat or grouped one level deep
+    values: (Array.isArray(option.options) ? (option.options as Array<Record<string, unknown>>) : [])
+      .flatMap((entry) => (Array.isArray(entry.options) ? (entry.options as Array<Record<string, unknown>>) : [entry]))
+      .map((entry) => String(entry.value))
+  }));
+}
+
+const EFFORT_TOKEN = /-(none|minimal|low|medium|high|xhigh|max)(?=-|$)/g;
+
+// Devin names models "<base>-<effort>" on the CLI but exposes one entry per base over ACP,
+// with the effort as a separate option
+export function matchAcpModel(requested: string, available: string[]): { value: string; effort?: string } | null {
+  if (available.includes(requested)) return { value: requested };
+  const efforts = [...requested.matchAll(EFFORT_TOKEN)].map((m) => m[1]);
+  if (efforts.length > 1) return null;
+  const base = requested.replace(EFFORT_TOKEN, '');
+  const value = available.find(
+    (candidate) => [...candidate.matchAll(EFFORT_TOKEN)].length <= 1 && candidate.replace(EFFORT_TOKEN, '') === base
+  );
+  return value ? { value, effort: efforts[0] } : null;
 }
 
 export function resolveAcpCommand(req: ProtocolExecutionRequest): { command: string; args: string[] } | null {
@@ -78,11 +150,17 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
   let accumulatedText = '';
   let sessionId: string | undefined;
   let closed = false;
+  let workStarted = false;
+  let awaitingPermissions = 0;
+  let appliedModel: string | undefined;
+  // The Claude adapter lists effort only for some models, but forwards these options to its SDK
+  const effortAtLaunch = req.agent.id === 'claude' && Boolean(req.effort && req.effort !== 'default');
   let idleTimer: NodeJS.Timeout | undefined;
   const idleMs = req.idleTimeoutMs ?? 180_000;
 
   const resetIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
+    if (closed || awaitingPermissions > 0) return;
     idleTimer = setTimeout(() => {
       stderr += `\n[x-code] ACP idle timeout after ${Math.round(idleMs / 1000)}s`;
       cleanupProcess();
@@ -97,24 +175,30 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
   const sendRequest = (method: string, params: Record<string, unknown>, timeoutMs = 60_000) => {
     const id = nextId++;
     return new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`ACP RPC timeout on ${method}`));
-      }, timeoutMs);
+      const timer = timeoutMs
+        ? setTimeout(() => {
+            pending.delete(id);
+            reject(new Error(`ACP RPC timeout on ${method}`));
+          }, timeoutMs)
+        : undefined;
       pending.set(id, { resolve, reject, timer });
       sendMessage({ jsonrpc: '2.0', id, method, params });
     });
+  };
+
+  const rejectPending = (reason: string) => {
+    for (const [, p] of pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
+    pending.clear();
   };
 
   const cleanupProcess = () => {
     if (closed) return;
     closed = true;
     if (idleTimer) clearTimeout(idleTimer);
-    for (const [, p] of pending) {
-      clearTimeout(p.timer);
-      p.reject(new Error('ACP process closed'));
-    }
-    pending.clear();
+    rejectPending('ACP process closed');
     try {
       if (sessionId && !child.stdin.destroyed) {
         child.stdin.write(
@@ -126,7 +210,7 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
     }
     child.kill('SIGTERM');
     setTimeout(() => {
-      if (!child.killed) child.kill('SIGKILL');
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }, 2000).unref();
   };
 
@@ -136,6 +220,9 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
   };
   req.signal?.addEventListener('abort', onAbort, { once: true });
 
+  child.stdin.on('error', (err) => {
+    stderr += `\n${err.message}`;
+  });
   child.stderr.on('data', (chunk: Buffer) => {
     resetIdle();
     stderr += chunk.toString('utf8');
@@ -148,10 +235,21 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
         const options = Array.isArray(msg.params?.options)
           ? (msg.params.options as Array<{ optionId?: string; kind?: string }>)
           : [];
+        awaitingPermissions += 1;
+        resetIdle();
+        let allowed = false;
+        try {
+          allowed = req.onPermission
+            ? await req.onPermission(parsePermissionRequest(msg.params))
+            : req.approvalMode === 'turbo';
+        } finally {
+          awaitingPermissions -= 1;
+          resetIdle();
+        }
+        // The *_once options keep the agent from persisting the choice in its own config
+        const verb = allowed ? 'allow' : 'reject';
         const preferred =
-          req.approvalMode === 'plan'
-            ? options.find((o) => o.kind?.includes('reject')) ?? options[0]
-            : options.find((o) => o.kind?.includes('allow')) ?? options[0];
+          options.find((o) => o.kind === `${verb}_once`) ?? options.find((o) => o.kind?.startsWith(verb));
         sendMessage({
           jsonrpc: '2.0',
           id: msg.id,
@@ -166,7 +264,7 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
 
       if (msg.method === 'fs/read_text_file') {
         const target = String(msg.params?.path ?? '');
-        const safePath = resolveInsideCwd(req.cwd, target);
+        const safePath = await resolveInsideCwd(req.cwd, target, req.deniedPaths);
         const content = await fs.readFile(safePath, 'utf8');
         sendMessage({ jsonrpc: '2.0', id: msg.id, result: { content } });
         return;
@@ -183,7 +281,8 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
         }
         const target = String(msg.params?.path ?? '');
         const content = String(msg.params?.content ?? '');
-        const safePath = resolveInsideCwd(req.cwd, target);
+        const safePath = await resolveInsideCwd(req.cwd, target, req.deniedPaths);
+        workStarted = true;
         await fs.mkdir(path.dirname(safePath), { recursive: true });
         await fs.writeFile(safePath, content, 'utf8');
         sendMessage({ jsonrpc: '2.0', id: msg.id, result: {} });
@@ -223,10 +322,12 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
               ? update.text
               : '';
       if (chunkText) {
+        workStarted = true;
         accumulatedText += chunkText;
         req.onChunk?.(chunkText);
       }
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+      workStarted = true;
       const title = String(update.title ?? update.name ?? update.toolCallId ?? 'tool');
       const status = typeof update.status === 'string' ? update.status : undefined;
       req.onToolCall?.(title, status);
@@ -276,14 +377,53 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
     child.once('close', (code) => {
       closed = true;
       if (idleTimer) clearTimeout(idleTimer);
+      rejectPending(`ACP process exited (code ${code ?? 'null'}): ${stderr.trim().slice(-400)}`);
       resolve(code);
     });
     child.once('error', (err) => {
       stderr += `\n${err.message}`;
       closed = true;
+      if (idleTimer) clearTimeout(idleTimer);
+      rejectPending(err.message);
       resolve(-1);
     });
   });
+
+  const applyModelAndEffort = async (session: Record<string, unknown>) => {
+    let options = parseConfigOptions(session);
+    const findOption = (category: string) => options.find((o) => o.category === category || o.id === category);
+    const setOption = async (configId: string, value: string) => {
+      const res = await sendRequest('session/set_config_option', { sessionId, configId, value }, 25_000);
+      if (Array.isArray(res.configOptions)) options = parseConfigOptions(res);
+    };
+
+    let effort: string | undefined = req.effort && req.effort !== 'default' ? req.effort : undefined;
+    const requested = req.model && req.model !== 'default' && req.model !== 'auto' ? req.model : undefined;
+    const modelOption = findOption('model');
+    if (requested && modelOption) {
+      const match = matchAcpModel(requested, modelOption.values);
+      // Unlisted ids are still offered to the agent: some accept aliases. A rejection fails the
+      // session before any work starts, so the router retries over CLI with the exact model.
+      await setOption(modelOption.id, match?.value ?? requested);
+      effort = match?.effort ?? effort;
+      const applied = findOption('model')?.currentValue;
+      if (applied && applied !== (match?.value ?? requested)) {
+        req.onStatus?.(`${req.agent.name}: "${requested}" isteği "${applied}" modeliyle karşılandı.`);
+      }
+    } else if (requested) {
+      req.onStatus?.(`${req.agent.name} ACP üzerinden model seçimini desteklemiyor, kendi varsayılanı kullanılıyor.`);
+    }
+
+    if (effort) {
+      const effortOption = findOption('thought_level');
+      if (effortOption?.values.includes(effort)) {
+        if (effortOption.currentValue !== effort) await setOption(effortOption.id, effort);
+      } else if (!effortAtLaunch) {
+        req.onStatus?.(`${req.agent.name}: bu model için "${effort}" düşünme düzeyi ACP üzerinden sunulmuyor, varsayılan kullanılıyor.`);
+      }
+    }
+    appliedModel = findOption('model')?.currentValue;
+  };
 
   resetIdle();
   try {
@@ -312,7 +452,8 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
       'session/new',
       {
         cwd: req.cwd,
-        mcpServers
+        mcpServers,
+        ...(effortAtLaunch ? { _meta: { claudeCode: { options: { effort: req.effort } } } } : {})
       },
       25_000
     );
@@ -320,6 +461,7 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
     if (!sessionId) {
       throw new Error('ACP session/new returned empty sessionId');
     }
+    await applyModelAndEffort(sessionRes);
 
     req.onStatus?.(`ACP oturumu aktif (${sessionId.slice(0, 8)})`);
     const promptRes = await sendRequest(
@@ -328,7 +470,7 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
         sessionId,
         prompt: [{ type: 'text', text: req.prompt }]
       },
-      Math.max(idleMs, 300_000)
+      0
     );
 
     if (!accumulatedText && typeof promptRes.text === 'string') {
@@ -340,15 +482,16 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
     const exitCode = await exitPromise;
     req.signal?.removeEventListener('abort', onAbort);
 
-    const combined = `${accumulatedText}\n${stderr}`;
     return {
       ok: true,
       protocol: 'acp',
       text: accumulatedText.trim(),
       stderr: stderr.trim(),
       exitCode,
-      rateLimited: detectRateLimit(combined),
+      rateLimited: isRateLimitedRun({ ok: true, text: accumulatedText, stderr }),
       sessionId,
+      workStarted,
+      model: appliedModel,
       durationMs: Date.now() - startedAt
     };
   } catch (err) {
@@ -356,15 +499,16 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
     const exitCode = await exitPromise;
     req.signal?.removeEventListener('abort', onAbort);
     const errMsg = err instanceof Error ? err.message : String(err);
-    const combined = `${errMsg}\n${stderr}\n${accumulatedText}`;
     return {
       ok: false,
       protocol: 'acp',
       text: accumulatedText.trim(),
       stderr: stderr.trim(),
       exitCode,
-      rateLimited: detectRateLimit(combined),
+      rateLimited: isRateLimitedRun({ ok: false, text: accumulatedText, stderr, error: errMsg }),
       sessionId,
+      workStarted,
+      model: appliedModel,
       durationMs: Date.now() - startedAt,
       error: errMsg
     };

@@ -11,6 +11,8 @@ import type {
   ApprovalMode,
   MessageRecord,
   OrchestrationMode,
+  PermissionDecision,
+  PermissionRequest,
   ProjectNote,
   ProjectRecord,
   RateLimitEvent,
@@ -62,6 +64,9 @@ export interface XCodeBridgeApi {
   deleteConversation: (id: string) => Promise<void>;
   listMessages: (conversationId: string) => Promise<MessageRecord[]>;
   sendPrompt: (req: SendPromptRequest) => Promise<{ userMessage: MessageRecord; tasks: TaskRecord[] }>;
+
+  listPermissionRequests: () => Promise<PermissionRequest[]>;
+  respondToPermission: (id: string, decision: PermissionDecision) => Promise<boolean>;
 
   listTasks: (filter?: { conversationId?: string; projectId?: string }) => Promise<TaskRecord[]>;
   cancelTask: (taskId: string) => Promise<TaskRecord | undefined>;

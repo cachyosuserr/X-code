@@ -3,12 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron';
-import { AutomationScheduler, isBwrapAvailable, XCodeEngine } from '@x-code/core';
+import { AutomationScheduler, isBwrapAvailable, summarizeAutomationRun, XCodeEngine } from '@x-code/core';
 import type {
   AgentStreamEvent,
   AgentUpdatePatch,
   AppSettings,
   AutomationRecord,
+  PermissionDecision,
+  PermissionRequest,
   SendPromptRequest
 } from '@x-code/shared';
 import type { InstallTarget } from '@x-code/agents';
@@ -63,6 +65,40 @@ function createWindow(): void {
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+}
+
+function recordAutomationRun(id: string, lastStatus: string): void {
+  const current = engine.listAutomations().find((a) => a.id === id);
+  if (current) engine.saveAutomation({ ...current, lastRunAt: new Date().toISOString(), lastStatus });
+}
+
+async function runAutomation(auto: AutomationRecord, label: string, unattended = false) {
+  try {
+    const conversation = engine.createConversation({
+      projectId: auto.projectId,
+      title: `[${label}] ${auto.name}`,
+      mode: auto.mode,
+      chiefAgentId: auto.chiefAgentId
+    });
+    const { tasks } = await engine.sendPrompt(
+      {
+        conversationId: conversation.id,
+        prompt: auto.prompt,
+        mode: auto.mode,
+        chiefAgentId: auto.chiefAgentId,
+        selectedWorkerIds: auto.workerAgentIds,
+        isolationMode: 'worktree',
+        approvalMode: 'safe'
+      },
+      { unattended }
+    );
+    const status = summarizeAutomationRun(tasks);
+    recordAutomationRun(auto.id, status);
+    return { conversation, tasks, status };
+  } catch (err) {
+    recordAutomationRun(auto.id, `error: ${err instanceof Error ? err.message : String(err)}`);
+    throw err;
+  }
 }
 
 function registerIpcHandlers(): void {
@@ -136,6 +172,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle('messages:list', (_e, conversationId: string) => engine.listMessages(conversationId));
   ipcMain.handle('prompt:send', (_e, req: SendPromptRequest) => engine.sendPrompt(req));
 
+  // Permissions
+  ipcMain.handle('permissions:list', () => engine.listPermissionRequests());
+  ipcMain.handle('permissions:respond', (_e, id: string, decision: PermissionDecision) =>
+    engine.respondToPermission(id, decision)
+  );
+
   // Tasks
   ipcMain.handle('tasks:list', (_e, filter?: { conversationId?: string; projectId?: string }) =>
     engine.listTasks(filter)
@@ -194,27 +236,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('automations:runNow', async (_e, id: string) => {
     const auto = engine.listAutomations().find((a) => a.id === id);
     if (!auto) throw new Error('Otomasyon bulunamadı.');
-    const conv = engine.createConversation({
-      projectId: auto.projectId,
-      title: `[Otomasyon] ${auto.name}`,
-      mode: auto.mode,
-      chiefAgentId: auto.chiefAgentId
-    });
-    const res = await engine.sendPrompt({
-      conversationId: conv.id,
-      prompt: auto.prompt,
-      mode: auto.mode,
-      chiefAgentId: auto.chiefAgentId,
-      selectedWorkerIds: auto.workerAgentIds,
-      isolationMode: 'worktree',
-      approvalMode: 'safe'
-    });
-    engine.saveAutomation({
-      ...auto,
-      lastRunAt: new Date().toISOString(),
-      lastStatus: 'completed'
-    });
-    return { conversation: conv, tasks: res.tasks };
+    const { conversation, tasks } = await runAutomation(auto, 'Otomasyon');
+    return { conversation, tasks };
   });
 
   // Settings & Updater
@@ -228,6 +251,7 @@ function registerIpcHandlers(): void {
 
 app.whenReady().then(async () => {
   engine = new XCodeEngine();
+  engine.interactivePermissions = true;
   await engine.init();
 
   // Seed current working project if user has none yet
@@ -238,7 +262,15 @@ app.whenReady().then(async () => {
     }
   }
 
-  engine.on('event', (evt: AgentStreamEvent) => broadcastEvent(evt));
+  engine.on('event', (evt: AgentStreamEvent) => {
+    broadcastEvent(evt);
+    if (evt.type === 'permission_request' && !mainWindow?.isFocused() && Notification.isSupported()) {
+      const request = evt.payload as PermissionRequest;
+      const notification = new Notification({ title: `${request.agentName} izin istiyor`, body: request.title });
+      notification.on('click', () => mainWindow?.show());
+      notification.show();
+    }
+  });
 
   updater = new AppUpdaterController((status) => {
     broadcastEvent({
@@ -260,45 +292,19 @@ app.whenReady().then(async () => {
   scheduler = new AutomationScheduler(
     () => engine.listAutomations(),
     async (auto) => {
-      try {
-        const conv = engine.createConversation({
-          projectId: auto.projectId,
-          title: `[Cron] ${auto.name}`,
-          mode: auto.mode,
-          chiefAgentId: auto.chiefAgentId
-        });
-        await engine.sendPrompt({
-          conversationId: conv.id,
-          prompt: auto.prompt,
-          mode: auto.mode,
-          chiefAgentId: auto.chiefAgentId,
-          selectedWorkerIds: auto.workerAgentIds,
-          isolationMode: 'worktree',
-          approvalMode: 'safe'
-        });
-        engine.saveAutomation({
-          ...auto,
-          lastRunAt: new Date().toISOString(),
-          lastStatus: 'completed'
-        });
-        broadcastEvent({
-          type: 'automation_triggered',
-          conversationId: conv.id,
-          text: `Otomasyon tamamlandı: ${auto.name}`,
-          timestamp: new Date().toISOString()
-        });
-        if (Notification.isSupported()) {
-          new Notification({
-            title: `X-code Otomasyon: ${auto.name}`,
-            body: 'Zamanlanmış çoklu AI görevi tamamlandı.'
-          }).show();
-        }
-      } catch (err) {
-        engine.saveAutomation({
-          ...auto,
-          lastRunAt: new Date().toISOString(),
-          lastStatus: `error: ${err instanceof Error ? err.message : String(err)}`
-        });
+      const { conversation, status } = await runAutomation(auto, 'Cron', true);
+      const ok = status === 'completed';
+      broadcastEvent({
+        type: 'automation_triggered',
+        conversationId: conversation.id,
+        text: `Otomasyon ${ok ? 'tamamlandı' : 'başarısız oldu'}: ${auto.name}`,
+        timestamp: new Date().toISOString()
+      });
+      if (Notification.isSupported()) {
+        new Notification({
+          title: `X-code Otomasyon: ${auto.name}`,
+          body: ok ? 'Zamanlanmış çoklu AI görevi tamamlandı.' : status
+        }).show();
       }
     }
   );

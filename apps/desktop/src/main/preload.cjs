@@ -31,6 +31,10 @@ contextBridge.exposeInMainWorld('xcodeApi', {
   listMessages: (conversationId) => ipcRenderer.invoke('messages:list', conversationId),
   sendPrompt: (req) => ipcRenderer.invoke('prompt:send', req),
 
+  // Permissions
+  listPermissionRequests: () => ipcRenderer.invoke('permissions:list'),
+  respondToPermission: (id, decision) => ipcRenderer.invoke('permissions:respond', id, decision),
+
   // Tasks
   listTasks: (filter) => ipcRenderer.invoke('tasks:list', filter),
   cancelTask: (taskId) => ipcRenderer.invoke('tasks:cancel', taskId),

@@ -1,4 +1,4 @@
-import type { AutomationRecord } from '@x-code/shared';
+import type { AutomationRecord, TaskRecord } from '@x-code/shared';
 
 function parseCronField(field: string, min: number, max: number): Set<number> | null {
   const result = new Set<number>();
@@ -57,6 +57,12 @@ export function matchesCron(expr: string, date: Date): boolean {
     months.has(date.getMonth() + 1) &&
     dowMatch
   );
+}
+
+export function summarizeAutomationRun(tasks: TaskRecord[]): string {
+  const failed = tasks.filter((t) => t.status === 'failed' || t.status === 'cancelled');
+  if (failed.length === 0) return tasks.length > 0 ? 'completed' : 'error: hiçbir görev çalışmadı';
+  return `error: ${failed.length}/${tasks.length} görev başarısız (${failed.map((t) => t.agentName).join(', ')})`;
 }
 
 export class AutomationScheduler {

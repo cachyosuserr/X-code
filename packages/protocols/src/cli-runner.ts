@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
 import {
-  detectRateLimit,
+  isRateLimitedRun,
   type ProtocolExecutionRequest,
   type ProtocolExecutionResult
 } from './types.js';
@@ -33,6 +33,7 @@ function buildCliCommand(req: ProtocolExecutionRequest): { command: string; args
       if (req.mcpConfigPath) args.push('--mcp-config', req.mcpConfigPath);
       if (req.approvalMode === 'turbo') args.push('--dangerously-skip-permissions');
       if (req.approvalMode === 'plan') args.push('--permission-mode', 'plan');
+      if (req.approvalMode === 'safe') args.push('--permission-mode', 'acceptEdits');
       return { command: bin, args, isStreamJson: true };
     }
     case 'devin': {
@@ -42,12 +43,13 @@ function buildCliCommand(req: ProtocolExecutionRequest): { command: string; args
     }
     case 'opencode': {
       const args = ['run', req.prompt];
-      if (model) args.push('--model', model);
+      if (model) args.push('--model', effort ? `${model}#${effort}` : model);
       return { command: bin, args, isStreamJson: false };
     }
     case 'kilo': {
       const args = ['run', req.prompt];
       if (model) args.push('--model', model);
+      if (effort) args.push('--variant', effort);
       return { command: bin, args, isStreamJson: false };
     }
     case 'freebuff': {
@@ -180,7 +182,7 @@ export async function runCliSession(req: ProtocolExecutionRequest): Promise<Prot
     const killChild = () => {
       child.kill('SIGTERM');
       setTimeout(() => {
-        if (!child.killed) child.kill('SIGKILL');
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       }, 2000).unref();
     };
 
@@ -240,14 +242,14 @@ export async function runCliSession(req: ProtocolExecutionRequest): Promise<Prot
       if (idleTimer) clearTimeout(idleTimer);
       req.signal?.removeEventListener('abort', onAbort);
       const output = (accumulatedText || finalResultFallback).trim();
-      const combined = `${output}\n${stderr}\n${errMsg ?? ''}`;
+      const ok = exitCode === 0 && !errMsg;
       resolve({
-        ok: exitCode === 0 && !errMsg,
+        ok,
         protocol: 'cli',
         text: output,
         stderr: stderr.trim(),
         exitCode,
-        rateLimited: detectRateLimit(combined),
+        rateLimited: isRateLimitedRun({ ok, text: output, stderr, error: errMsg }),
         durationMs: Date.now() - startedAt,
         error: errMsg ?? (exitCode !== 0 ? stderr.trim() || `Exit code ${exitCode}` : undefined)
       });

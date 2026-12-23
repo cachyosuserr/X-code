@@ -7,7 +7,7 @@ import type { AgentCatalogEntry, AgentModelOption, ReasoningEffort } from '@x-co
 
 const execFileAsync = promisify(execFile);
 
-const EFFORT_AGENTS = new Set(['antigravity', 'codex', 'claude']);
+const EFFORT_AGENTS = new Set(['antigravity', 'codex', 'claude', 'opencode', 'kilo']);
 
 function stripAnsiAndSpinners(raw: string): string {
   // Remove ANSI escape sequences and spinner carriage-return prefixes
@@ -249,7 +249,23 @@ export function agentSupportsEffort(agentId: string): boolean {
   return EFFORT_AGENTS.has(agentId);
 }
 
+// Without an explicit choice the agent's own configured model must be used, not the first one listed
 export async function probeAgentModels(
+  entry: AgentCatalogEntry,
+  binaryPath?: string
+): Promise<AgentModelOption[]> {
+  const efforts: ReasoningEffort[] = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const options = (await listAgentModels(entry, binaryPath)).map((option) =>
+    EFFORT_AGENTS.has(entry.id) ? { ...option, efforts: option.efforts ?? efforts } : option
+  );
+  if (options.some((o) => o.id === 'default' || o.id === 'auto')) return options;
+  return [
+    { id: 'default', label: 'Ajan varsayılanı', group: entry.name, efforts: options[0]?.efforts },
+    ...options
+  ];
+}
+
+async function listAgentModels(
   entry: AgentCatalogEntry,
   binaryPath?: string
 ): Promise<AgentModelOption[]> {

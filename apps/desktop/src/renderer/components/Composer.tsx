@@ -895,8 +895,8 @@ export const Composer: React.FC<ComposerProps> = ({
                 <div className="absolute bottom-full right-0 mb-2 w-56 rounded-xl bg-[#1c1c21] border border-white/[0.1] shadow-2xl p-1.5 z-40 space-y-0.5">
                   {(
                     [
-                      ['safe', 'Güvenli', 'Diff ve risk onayı ister'],
-                      ['turbo', 'Turbo', 'Hızlı otomatik izin akışı'],
+                      ['safe', 'Güvenli', 'Komutlar ve diff için onay ister'],
+                      ['turbo', 'Turbo', 'Tüm izinleri otomatik onaylar'],
                       ['plan', 'Plan (Salt-Okunur)', 'Yalnızca analiz ve plan']
                     ] as Array<[ApprovalMode, string, string]>
                   ).map(([val, lbl, sub]) => (

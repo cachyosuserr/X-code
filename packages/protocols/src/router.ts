@@ -36,19 +36,22 @@ export async function executeWithProtocolNegotiation(
   }
 
   let lastResult: ProtocolExecutionResult | null = null;
+  let cliTried = false;
 
   for (const proto of order) {
     if (req.signal?.aborted) break;
 
     if (proto === 'acp' && resolveAcpCommand(req)) {
       const res = await runAcpSession(req);
-      if (res.ok || res.rateLimited) return res;
+      // Once the agent has produced work, replaying the prompt would apply its side effects twice
+      if (res.ok || res.rateLimited || res.workStarted) return res;
       lastResult = res;
       req.onStatus?.(`ACP başarısız oldu (${res.error ?? 'hata'}), CLI akışına düşülüyor...`);
       continue;
     }
 
     if (proto === 'cli' && req.agent.binaryPath) {
+      cliTried = true;
       const res = await runCliSession(req);
       if (res.ok || res.rateLimited) return res;
       lastResult = res;
@@ -57,7 +60,8 @@ export async function executeWithProtocolNegotiation(
 
     if (proto === 'mcp') {
       // MCP fallback uses CLI with MCP bridge config if binary exists
-      if (req.agent.binaryPath) {
+      if (req.agent.binaryPath && !cliTried) {
+        cliTried = true;
         req.onStatus?.(`Son seçenek MCP köprüsü üzerinden çalıştırılıyor (${req.agent.name})...`);
         const res = await runCliSession(req);
         return { ...res, protocol: 'mcp' };

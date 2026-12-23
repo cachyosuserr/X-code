@@ -15,6 +15,7 @@ import {
 } from '@x-code/agents';
 import {
   executeWithProtocolNegotiation,
+  type AcpPermissionRequest,
   type McpOrchestratorBridge,
   type ProtocolExecutionRequest
 } from '@x-code/protocols';
@@ -30,12 +31,15 @@ import type {
   IsolationMode,
   MessageRecord,
   OrchestrationMode,
+  PermissionDecision,
+  PermissionRequest,
   ProjectNote,
   ProjectRecord,
   RateLimitEvent,
   SendPromptRequest,
   TaskRecord
 } from '@x-code/shared';
+import { decidePermission } from './permissions.js';
 import { assessPatchRisk } from './risk.js';
 import { buildBwrapSpawn, findSensitiveFiles, isBwrapAvailable } from './sandbox.js';
 import { XCodeStore } from './store.js';
@@ -174,22 +178,28 @@ function extractMentionedAgentIds(prompt: string, availableIds: string[]): strin
   return found;
 }
 
-async function resolveXCodeMcpCommand(projectPath: string): Promise<{
+async function resolveXCodeMcpCommand(
+  projectPath: string,
+  allowMerge: boolean
+): Promise<{
   command: string;
   args: string[];
+  env?: Record<string, string>;
 }> {
+  const mcpArgs = ['mcp', '--project', projectPath, ...(allowMerge ? [] : ['--no-merge'])];
   const here = path.dirname(fileURLToPath(import.meta.url));
   const localCli = path.resolve(here, '../../../apps/cli/dist/cli.js');
   try {
     await fs.access(localCli);
     return {
       command: process.execPath,
-      args: [localCli, 'mcp', '--project', projectPath]
+      args: [localCli, ...mcpArgs],
+      env: process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : undefined
     };
   } catch {
     return {
       command: 'x-code',
-      args: ['mcp', '--project', projectPath]
+      args: mcpArgs
     };
   }
 }
@@ -199,6 +209,12 @@ export class XCodeEngine extends EventEmitter {
   private agents: AgentRecord[] = [];
   private activeControllers = new Map<string, AbortController>();
   private mergeQueue: Promise<void> = Promise.resolve();
+  private pendingPermissions = new Map<
+    string,
+    { request: PermissionRequest; resolve: (decision: PermissionDecision) => void }
+  >();
+  private unattendedConversations = new Set<string>();
+  interactivePermissions = false;
 
   constructor(dbPath: string = path.join(getXCodeDataDir(), 'x-code.sqlite')) {
     super();
@@ -218,6 +234,49 @@ export class XCodeEngine extends EventEmitter {
     for (const [, ctrl] of this.activeControllers) ctrl.abort();
     this.activeControllers.clear();
     this.store.close();
+  }
+
+  // --- Permissions ---
+  listPermissionRequests(): PermissionRequest[] {
+    return [...this.pendingPermissions.values()].map((p) => p.request);
+  }
+
+  respondToPermission(id: string, decision: PermissionDecision): boolean {
+    const entry = this.pendingPermissions.get(id);
+    if (!entry) return false;
+    this.pendingPermissions.delete(id);
+    entry.resolve(decision);
+    this.emitEvent({
+      type: 'permission_resolved',
+      conversationId: entry.request.conversationId,
+      taskId: entry.request.taskId,
+      payload: { id, decision }
+    });
+    return true;
+  }
+
+  private askPermission(
+    request: Omit<PermissionRequest, 'id' | 'createdAt'>,
+    signal: AbortSignal
+  ): Promise<PermissionDecision> {
+    if (signal.aborted) return Promise.resolve('reject');
+    const full: PermissionRequest = { ...request, id: crypto.randomUUID(), createdAt: new Date().toISOString() };
+    return new Promise((resolve) => {
+      this.pendingPermissions.set(full.id, { request: full, resolve });
+      this.emitEvent({
+        type: 'permission_request',
+        conversationId: full.conversationId,
+        taskId: full.taskId,
+        agentId: full.agentId,
+        payload: full
+      });
+    });
+  }
+
+  private rejectTaskPermissions(taskId: string): void {
+    for (const { request } of this.pendingPermissions.values()) {
+      if (request.taskId === taskId) this.respondToPermission(request.id, 'reject');
+    }
   }
 
   // --- Agents ---
@@ -448,7 +507,12 @@ export class XCodeEngine extends EventEmitter {
   }
 
   // --- Prompt Execution (Conductor / Broadcast / Arena / Direct) ---
-  async sendPrompt(req: SendPromptRequest): Promise<{ userMessage: MessageRecord; tasks: TaskRecord[] }> {
+  async sendPrompt(
+    req: SendPromptRequest,
+    { unattended = false }: { unattended?: boolean } = {}
+  ): Promise<{ userMessage: MessageRecord; tasks: TaskRecord[] }> {
+    if (unattended) this.unattendedConversations.add(req.conversationId);
+    else this.unattendedConversations.delete(req.conversationId);
     const conv = this.store.getConversation(req.conversationId);
     if (!conv) throw new Error(`Konuşma bulunamadı: ${req.conversationId}`);
     const project = this.store.getProject(conv.projectId);
@@ -916,19 +980,47 @@ export class XCodeEngine extends EventEmitter {
 
     const controller = new AbortController();
     this.activeControllers.set(taskId, controller);
+    controller.signal.addEventListener('abort', () => this.rejectTaskPermissions(taskId), { once: true });
 
-    const useBwrap = settings.enableSandbox && !opts.attachOrchestratorMcp && (await isBwrapAvailable());
-    const sensitiveFiles = useBwrap ? await findSensitiveFiles(worktreePath) : [];
+    const wantsSandbox = settings.enableSandbox && !opts.attachOrchestratorMcp;
+    const useBwrap = wantsSandbox && (await isBwrapAvailable());
+    if (wantsSandbox && !useBwrap) {
+      this.emitEvent({
+        type: 'status',
+        conversationId: opts.conversationId,
+        taskId,
+        agentId: agent.id,
+        text: 'Uyarı: bwrap kullanılamıyor, görev sandbox olmadan çalışıyor.'
+      });
+    }
+    const sensitiveFiles = settings.enableSandbox
+      ? [
+          ...new Set(
+            (await Promise.all([...new Set([worktreePath, opts.project.path])].map(findSensitiveFiles))).flat()
+          )
+        ]
+      : [];
+    const wrapSpawnFor = (agentId: string): ProtocolExecutionRequest['wrapSpawn'] =>
+      useBwrap
+        ? (command, args) =>
+            buildBwrapSpawn({
+              workdir: worktreePath,
+              readOnly: opts.readOnly,
+              sensitiveFiles,
+              agentId,
+              command,
+              args
+            })
+        : undefined;
 
     let mcpServers: ProtocolExecutionRequest['mcpServers'];
     let mcpConfigPath: string | undefined;
     if (opts.attachOrchestratorMcp) {
-      const mcpCmd = await resolveXCodeMcpCommand(opts.project.path);
+      const mcpCmd = await resolveXCodeMcpCommand(opts.project.path, opts.approvalMode === 'turbo');
       mcpServers = [
         {
           name: 'x-code-orchestrator',
-          command: mcpCmd.command,
-          args: mcpCmd.args
+          ...mcpCmd
         }
       ];
       mcpConfigPath = path.join(os.tmpdir(), `x-code-mcp-${taskId}.json`);
@@ -937,10 +1029,7 @@ export class XCodeEngine extends EventEmitter {
         JSON.stringify(
           {
             mcpServers: {
-              'x-code-orchestrator': {
-                command: mcpCmd.command,
-                args: mcpCmd.args
-              }
+              'x-code-orchestrator': mcpCmd
             }
           },
           null,
@@ -950,27 +1039,65 @@ export class XCodeEngine extends EventEmitter {
       );
     }
 
+    const approvalMode = opts.readOnly ? 'plan' : opts.approvalMode;
+    let allowWholeTask = false;
+    const onPermission = async (request: AcpPermissionRequest): Promise<boolean> => {
+      const policy = await decidePermission(request, {
+        approvalMode,
+        workdir: worktreePath,
+        isolated: worktreePath !== opts.project.path,
+        sandboxed: useBwrap,
+        interactive: this.interactivePermissions && !this.unattendedConversations.has(opts.conversationId),
+        orchestratorAttached: Boolean(opts.attachOrchestratorMcp),
+        deniedPaths: sensitiveFiles
+      });
+      if (policy !== 'ask') {
+        if (policy === 'reject') {
+          this.emitEvent({
+            type: 'status',
+            conversationId: opts.conversationId,
+            taskId,
+            agentId: task.agentId,
+            text: `İzin otomatik reddedildi: ${request.title}`
+          });
+        }
+        return policy === 'allow';
+      }
+      if (allowWholeTask) return true;
+      const decision = await this.askPermission(
+        {
+          ...request,
+          taskId,
+          conversationId: opts.conversationId,
+          agentId: task.agentId,
+          agentName: task.agentName,
+          sandboxed: useBwrap
+        },
+        controller.signal
+      );
+      if (decision === 'allow_task') {
+        allowWholeTask = true;
+        for (const { request: other } of this.pendingPermissions.values()) {
+          if (other.taskId === taskId) this.respondToPermission(other.id, 'allow_once');
+        }
+      }
+      return decision !== 'reject';
+    };
+
     const execReq: ProtocolExecutionRequest = {
       agent,
       prompt: opts.prompt,
       cwd: worktreePath,
       model: task.model,
       effort: opts.effort ?? agent.selectedEffort,
-      approvalMode: opts.readOnly ? 'plan' : opts.approvalMode,
+      approvalMode,
+      onPermission,
       mcpServers,
       mcpConfigPath,
       idleTimeoutMs: settings.idleTimeoutSec * 1000,
       signal: controller.signal,
-      wrapSpawn: useBwrap
-        ? (command, args) =>
-            buildBwrapSpawn({
-              workdir: worktreePath,
-              readOnly: opts.readOnly,
-              sensitiveFiles,
-              command,
-              args
-            })
-        : undefined,
+      wrapSpawn: wrapSpawnFor(agent.id),
+      deniedPaths: sensitiveFiles,
       onChunk: (chunk) => {
         task.outputText += chunk;
         this.emitEvent({
@@ -1004,7 +1131,7 @@ export class XCodeEngine extends EventEmitter {
     };
 
     let result = await executeWithProtocolNegotiation(execReq);
-    this.activeControllers.delete(taskId);
+    this.rejectTaskPermissions(taskId);
     if (mcpConfigPath) {
       await fs.rm(mcpConfigPath, { force: true }).catch(() => undefined);
     }
@@ -1055,12 +1182,18 @@ export class XCodeEngine extends EventEmitter {
         result = await executeWithProtocolNegotiation({
           ...execReq,
           agent: fallback,
-          model: fallback.selectedModel
+          model: fallback.selectedModel,
+          effort: fallback.selectedEffort,
+          wrapSpawn: wrapSpawnFor(fallback.id)
         });
       }
     }
 
+    this.rejectTaskPermissions(taskId);
+    this.activeControllers.delete(taskId);
+
     task.protocol = result.protocol;
+    task.model = result.model ?? task.model;
     task.outputText = result.text || task.outputText;
     task.finishedAt = new Date().toISOString();
 
@@ -1259,7 +1392,11 @@ export class XCodeEngine extends EventEmitter {
       .map(([file, taskIds]) => ({ file, taskIds }));
   }
 
-  createMcpBridge(projectId: string, defaultConversationId: string): McpOrchestratorBridge {
+  createMcpBridge(
+    projectId: string,
+    defaultConversationId: string,
+    { allowMerge = true }: { allowMerge?: boolean } = {}
+  ): McpOrchestratorBridge {
     return {
       listWorkers: async () =>
         this.getEnabledWorkers().map((a) => ({
@@ -1332,7 +1469,10 @@ export class XCodeEngine extends EventEmitter {
       },
       reviewTask: async (taskId, reviewerAgentId) => this.reviewTask(taskId, reviewerAgentId),
       reviseTask: async (taskId, instructions) => this.reviseTask(taskId, instructions),
-      mergeTask: async (taskId) => this.approveAndMergeTask(taskId),
+      mergeTask: async (taskId) =>
+        allowMerge
+          ? this.approveAndMergeTask(taskId)
+          : { ok: false, error: 'Merge requires user approval in the X-code app. Leave the task awaiting approval.' },
       cancelTask: async (taskId) => this.cancelTask(taskId),
       saveNote: async (key, content, authorAgentId = 'chief') => {
         const note: ProjectNote = {

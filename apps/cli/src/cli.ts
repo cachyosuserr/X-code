@@ -15,7 +15,7 @@ Kullanım:
   x-code desktop          Masaüstü uygulamasını başlatır
   x-code discover         Cihazdaki tüm AI ajanlarını (ACP/CLI/MCP) güvenli şekilde listeler
   x-code install <id> [cli|acp]  Belirli bir AI ajanının CLI veya ACP köprüsünü izole dizine kurar
-  x-code mcp [--project]  Orkestra Şefi için MCP sunucusunu stdio üzerinden başlatır
+  x-code mcp [--project] [--no-merge]  Orkestra Şefi için MCP sunucusunu stdio üzerinden başlatır
   x-code toggle <id> <on|off>  Belirli bir AI ajanını etkinleştirir veya devre dışı bırakır
   x-code --help           Yardım metnini gösterir
 `);
@@ -104,7 +104,9 @@ async function main(): Promise<void> {
     const projectPath = projIdx !== -1 && args[projIdx + 1] ? args[projIdx + 1] : process.cwd();
     const project = await engine.addProject(projectPath);
     const conv = engine.createConversation({ projectId: project.id, title: 'MCP Orkestra Oturumu' });
-    const bridge = engine.createMcpBridge(project.id, conv.id);
+    const bridge = engine.createMcpBridge(project.id, conv.id, {
+      allowMerge: !args.includes('--no-merge')
+    });
     await startStdioMcpServer(bridge);
     return;
   }

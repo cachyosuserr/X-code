@@ -25,6 +25,7 @@ import type {
   IsolationMode,
   MessageRecord,
   OrchestrationMode,
+  PermissionRequest,
   ProjectNote,
   ProjectRecord,
   RateLimitEvent,
@@ -37,6 +38,7 @@ import { Composer } from './components/Composer';
 import { InspectorDrawer } from './components/InspectorDrawer';
 import { LimitsView } from './components/LimitsView';
 import { MarkdownContent } from './components/MarkdownContent';
+import { PermissionPrompts } from './components/PermissionPrompts';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar, type ActiveNavView } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
@@ -86,6 +88,7 @@ export const App: React.FC = () => {
   const [synthesizingBatchId, setSynthesizingBatchId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(Date.now());
   const [isSending, setIsSending] = useState(false);
+  const [permissionRequests, setPermissionRequests] = useState<PermissionRequest[]>([]);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -214,6 +217,8 @@ export const App: React.FC = () => {
           ...prev.slice(0, 120)
         ]);
         void refreshUsage();
+      } else if (evt.type === 'permission_request' || evt.type === 'permission_resolved') {
+        void window.xcodeApi.listPermissionRequests().then(setPermissionRequests);
       } else if (evt.type === 'install_log' && evt.text) {
         setInstallLogs((prev) => [...prev.slice(-250), evt.text!]);
       } else if (evt.type === 'chunk' && evt.taskId && evt.text) {
@@ -252,6 +257,7 @@ export const App: React.FC = () => {
         setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
       }
     });
+    void window.xcodeApi.listPermissionRequests().then(setPermissionRequests);
     return unsub;
   }, []);
 
@@ -994,6 +1000,13 @@ export const App: React.FC = () => {
           />
         )}
       </div>
+
+      <PermissionPrompts
+        requests={permissionRequests}
+        onRespond={async (id, decision) => {
+          await window.xcodeApi.respondToPermission(id, decision);
+        }}
+      />
 
       {/* Ctrl+K Quick Search Palette */}
       {searchOpen && (

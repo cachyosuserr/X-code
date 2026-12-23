@@ -278,6 +278,22 @@ export interface RateLimitEvent {
   createdAt: string;
 }
 
+export type PermissionDecision = 'allow_once' | 'allow_task' | 'reject';
+
+export interface PermissionRequest {
+  id: string;
+  taskId: string;
+  conversationId: string;
+  agentId: string;
+  agentName: string;
+  title: string;
+  kind: string;
+  detail?: string;
+  locations: string[];
+  sandboxed: boolean;
+  createdAt: string;
+}
+
 export interface AgentStreamEvent {
   type:
     | 'chunk'
@@ -290,7 +306,9 @@ export interface AgentStreamEvent {
     | 'app_update'
     | 'terminal_output'
     | 'automation_triggered'
-    | 'rate_limit';
+    | 'rate_limit'
+    | 'permission_request'
+    | 'permission_resolved';
   conversationId?: string;
   taskId?: string;
   agentId?: string;
