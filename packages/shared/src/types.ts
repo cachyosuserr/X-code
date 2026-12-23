@@ -1,3 +1,5 @@
+export const APP_VERSION = '2.3.0';
+
 export type ProtocolType = 'acp' | 'cli' | 'mcp';
 
 export type ReasoningEffort = 'default' | 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -83,6 +85,7 @@ export interface AgentCatalogEntry {
   defaultProtocol: ProtocolType;
   acpArgs?: string[];
   acpAdapterBin?: string;
+  headless?: boolean;
   defaultModels: string[];
   defaultSpecialties?: string[];
   supportsMcpConfig?: boolean;

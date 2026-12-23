@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 import test from 'node:test';
-import { decidePermission, XCodeEngine } from '../packages/core/dist/index.js';
+import { decidePermission, hostMcpBridge, resolveXCodeMcpCommand, XCodeEngine } from '../packages/core/dist/index.js';
+import { connectMcpBridge, runCliSession } from '../packages/protocols/dist/index.js';
 
 const MOCK = `#!/usr/bin/env node
 import readline from 'node:readline';
@@ -60,7 +63,7 @@ async function setup(t) {
   const conv = engine.createConversation({ projectId: project.id });
   const send = (approvalMode, options) =>
     engine.sendPrompt(
-      { conversationId: conv.id, prompt: 'x', mode: 'single', chiefAgentId: 'mock', isolationMode: 'local', approvalMode },
+      { conversationId: conv.id, prompt: 'x', mode: 'direct', chiefAgentId: 'mock', isolationMode: 'local', approvalMode },
       options
     );
   const requests = [];
@@ -133,6 +136,8 @@ test('Permission policy only auto-allows work confined to the workspace', async 
   assert.equal(await decide({ kind: 'read' }), 'ask');
   assert.equal(await decide({ title: 'mcp__x-code-orchestrator__delegate_task' }), 'allow');
   assert.equal(await decide({ title: 'mcp__x-code-orchestrator__merge_task' }), 'ask');
+  assert.equal(await decide({ title: 'Calling list_workers from x-code-orchestrator' }), 'allow');
+  assert.equal(await decide({ title: 'Calling merge_task from x-code-orchestrator' }), 'ask');
   assert.equal(await decide({ title: 'mcp__x-code-orchestrator__list_notes', kind: 'execute' }), 'ask');
   assert.equal(await decide({ kind: 'execute' }, { interactive: false, sandboxed: true }), 'allow');
 });
@@ -142,4 +147,114 @@ test('MCP bridge without merge rights refuses to merge', async (t) => {
   const res = await engine.createMcpBridge(project.id, conv.id, { allowMerge: false }).mergeTask('any');
   assert.equal(res.ok, false);
   assert.match(res.error, /user approval/);
+});
+
+test('Bridge calls are forwarded over the socket with results and errors', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xcode-bridge-test-'));
+  const host = await hostMcpBridge(
+    {
+      getTaskStatus: async (id) => ({ id }),
+      mergeTask: async () => {
+        throw new Error('denied');
+      }
+    },
+    path.join(dir, 'b.sock')
+  );
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const bridge = connectMcpBridge(host.socketPath);
+  assert.deepEqual(await bridge.getTaskStatus('t1'), { id: 't1' });
+  await assert.rejects(bridge.mergeTask('t1'), /denied/);
+  await assert.rejects(bridge.constructor('x'), /Unknown bridge method/);
+  host.close();
+  await assert.rejects(bridge.getTaskStatus('t2'));
+});
+
+test('Cancelling kills helper processes that keep the pipes open', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xcode-kill-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const cli = path.join(dir, 'cli.sh');
+  await fs.writeFile(cli, '#!/bin/sh\nsleep 30 &\nwait\n', { mode: 0o755 });
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 200);
+  const res = await runCliSession({
+    agent: { id: 'mock', name: 'Mock', binaryPath: cli },
+    prompt: 'x',
+    cwd: dir,
+    approvalMode: 'safe',
+    signal: controller.signal
+  });
+  assert.equal(res.ok, false);
+  assert.ok(res.durationMs < 5000);
+});
+
+test('Bundled standalone MCP bridge runs outside node_modules and forwards MCP tool calls', async (t) => {
+  const bundleSrc = path.resolve('apps/desktop/dist/main/mcp-bridge.cjs');
+  const exists = await fs.access(bundleSrc).then(
+    () => true,
+    () => false
+  );
+  if (!exists) return t.skip('desktop mcp-bridge.cjs not built');
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xcode-mcp-bundle-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  // Copy bundle into an isolated dir with no node_modules to mirror app.asar.unpacked
+  const standaloneBundle = path.join(dir, 'mcp-bridge.cjs');
+  await fs.copyFile(bundleSrc, standaloneBundle);
+
+  const sockPath = path.join(dir, 'bridge.sock');
+  const host = await hostMcpBridge(
+    {
+      listWorkers: async () => [{ id: 'codex', name: 'ChatGPT Codex' }]
+    },
+    sockPath
+  );
+
+  const resolved = await resolveXCodeMcpCommand(sockPath);
+  assert.ok(resolved.args[0].endsWith('mcp-bridge.cjs'));
+
+  const child = spawn(process.execPath, [standaloneBundle, '--connect', sockPath], {
+    cwd: dir,
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  t.after(() => {
+    host.close();
+    child.kill();
+  });
+
+  const rl = readline.createInterface({ input: child.stdout });
+  const nextMessage = () =>
+    new Promise((resolve) => {
+      rl.once('line', (line) => resolve(JSON.parse(line)));
+    });
+
+  child.stdin.write(
+    `${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0.0' } }
+    })}\n`
+  );
+  const initRes = await nextMessage();
+  assert.equal(initRes.id, 1);
+  assert.equal(initRes.result.serverInfo.name, 'x-code-orchestrator');
+  assert.equal(initRes.result.serverInfo.version, '2.3.0');
+
+  child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+  child.stdin.write(
+    `${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'list_workers', arguments: {} }
+    })}\n`
+  );
+  const callRes = await nextMessage();
+  assert.equal(callRes.id, 2);
+  assert.match(callRes.result.content[0].text, /ChatGPT Codex/);
+
+  child.stdin.end();
+  await new Promise((resolve) => child.once('exit', resolve));
+  host.close();
 });

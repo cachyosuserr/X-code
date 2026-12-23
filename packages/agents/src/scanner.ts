@@ -199,12 +199,13 @@ async function discoverSingleAgent(
     acpBinaryPath = await findExecutable(entry.acpAdapterBin);
   }
 
+  const headless = entry.headless !== false;
   const availableProtocols: ProtocolType[] = [];
   const hasNativeAcp = Boolean(cliBinaryPath && entry.acpArgs && entry.acpArgs.length > 0);
   if (acpBinaryPath || hasNativeAcp) {
     availableProtocols.push('acp');
   }
-  if (cliBinaryPath) {
+  if (cliBinaryPath && headless) {
     availableProtocols.push('cli');
   }
   if (cliBinaryPath && entry.supportsMcpConfig) {
@@ -232,9 +233,7 @@ async function discoverSingleAgent(
       : availableProtocols[0] ?? entry.defaultProtocol;
 
   const enabled =
-    prefs?.enabled !== undefined
-      ? prefs.enabled && status === 'installed'
-      : status === 'installed';
+    status === 'installed' && headless && (prefs?.enabled ?? true);
 
   const role: AgentRecord['role'] =
     prefs?.role ?? (status === 'installed' ? 'chief_worker' : 'disabled');
@@ -243,6 +242,8 @@ async function discoverSingleAgent(
   if (status === 'gui_only') {
     statusNote =
       'Masaüstü GUI sürümü tespit edildi (pencere açılmasını önlemek için CLI izole edildi). Başsız CLI sürümünü tek tıkla kurabilirsiniz.';
+  } else if (status === 'installed' && !headless) {
+    statusNote = 'Bu CLI yalnızca etkileşimli çalışıyor; X-code üzerinden görev verilemez.';
   } else if (status === 'installed' && entry.acpAdapterBin && !acpBinaryPath) {
     statusNote = `CLI hazır — daha zengin akış için '${entry.acpAdapterBin}' ACP köprüsünü tek tıkla kurabilirsiniz.`;
   } else if (status === 'installed' && availableProtocols.includes('acp')) {

@@ -6,6 +6,7 @@ import test from 'node:test';
 import {
   detectRateLimit,
   executeWithProtocolNegotiation,
+  extractStreamJsonChunk,
   resolveProtocolOrder,
   runAcpSession
 } from '../packages/protocols/dist/index.js';
@@ -157,4 +158,12 @@ test('Rate limit detector catches 429 and quota exhaustion errors', () => {
   assert.equal(detectRateLimit('HTTP 429 Too Many Requests'), true);
   assert.equal(detectRateLimit('Error: quota exceeded for model'), true);
   assert.equal(detectRateLimit('Build succeeded cleanly'), false);
+});
+
+test('Antigravity stream events yield text, tool calls, and a final result', () => {
+  const step = (step_update) => extractStreamJsonChunk({ event: 'step_update', step_update });
+  assert.equal(step({ state: 'DONE', step_type: 'agent_response', text_delta: 'OK' }).text, 'OK');
+  assert.equal(step({ state: 'ACTIVE', step_type: 'tool', tool_name: 'write_file' }).toolName, 'write_file');
+  assert.equal(step({ state: 'DONE', step_type: 'tool', tool_name: 'write_file' }).toolName, undefined);
+  assert.deepEqual(extractStreamJsonChunk({ event: 'result', result: { response: 'OK' } }), { text: 'OK', final: true });
 });

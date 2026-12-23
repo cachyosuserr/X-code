@@ -5,6 +5,7 @@ import {
   type ProtocolExecutionRequest,
   type ProtocolExecutionResult
 } from './types.js';
+import { killProcessTree } from './process.js';
 
 function buildCliCommand(req: ProtocolExecutionRequest): { command: string; args: string[]; isStreamJson: boolean } | null {
   const bin = req.agent.binaryPath;
@@ -95,9 +96,29 @@ function buildCliCommand(req: ProtocolExecutionRequest): { command: string; args
   }
 }
 
-function extractStreamJsonChunk(obj: Record<string, unknown>): { text?: string; toolName?: string } {
+export function extractStreamJsonChunk(obj: Record<string, unknown>): {
+  text?: string;
+  toolName?: string;
+  final?: boolean;
+} {
   // Handle Anthropic / Claude / Antigravity / Codex NDJSON shapes
   const type = String(obj.type ?? '');
+
+  if (obj.event === 'step_update') {
+    const step = (obj.step_update ?? {}) as Record<string, unknown>;
+    return {
+      text: typeof step.text_delta === 'string' ? step.text_delta : undefined,
+      toolName: step.state === 'ACTIVE' && typeof step.tool_name === 'string' ? step.tool_name : undefined
+    };
+  }
+  if (obj.event === 'result') {
+    const result = (obj.result ?? {}) as Record<string, unknown>;
+    const denied = Array.isArray(result.denied_actions)
+      ? (result.denied_actions as Array<Record<string, unknown>>).map((d) => String(d.display_name ?? d.action))
+      : [];
+    const notice = denied.length > 0 ? `Ajanın şu izinleri reddedildi: ${[...new Set(denied)].join(', ')}.` : undefined;
+    return { text: typeof result.response === 'string' && result.response ? result.response : notice, final: true };
+  }
 
   if (type === 'content_block_delta') {
     const delta = obj.delta as Record<string, unknown> | undefined;
@@ -133,7 +154,7 @@ function extractStreamJsonChunk(obj: Record<string, unknown>): { text?: string; 
   }
 
   if (type === 'result' && typeof obj.result === 'string') {
-    return { text: obj.result };
+    return { text: obj.result, final: true };
   }
 
   if (typeof obj.text === 'string') return { text: obj.text };
@@ -169,7 +190,8 @@ export async function runCliSession(req: ProtocolExecutionRequest): Promise<Prot
     const child = spawn(spawnSpec.command, spawnSpec.args, {
       cwd: req.cwd,
       env: { ...process.env, ...(spawnSpec.env ?? {}) },
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true
     });
 
     let accumulatedText = '';
@@ -179,12 +201,7 @@ export async function runCliSession(req: ProtocolExecutionRequest): Promise<Prot
     const idleMs = req.idleTimeoutMs ?? 180_000;
     let idleTimer: NodeJS.Timeout | undefined;
 
-    const killChild = () => {
-      child.kill('SIGTERM');
-      setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      }, 2000).unref();
-    };
+    const killChild = () => killProcessTree(child);
 
     const resetIdle = () => {
       if (idleTimer) clearTimeout(idleTimer);
@@ -214,7 +231,7 @@ export async function runCliSession(req: ProtocolExecutionRequest): Promise<Prot
             req.onToolCall?.(extracted.toolName);
           }
           if (extracted.text) {
-            if (parsed.type === 'result') {
+            if (extracted.final) {
               finalResultFallback = extracted.text;
             } else {
               accumulatedText += extracted.text;

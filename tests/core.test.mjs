@@ -151,3 +151,117 @@ test('Safe agent discovery detects local CLIs without spawning GUI apps', async 
   // Either gui_only, installed (headless codebuff), or not_installed — never crashes
   assert.ok(['gui_only', 'installed', 'not_installed'].includes(freebuff.status));
 });
+
+test('Failed merges restore uncommitted edits, staged changes, and new files exactly', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xcode-restore-test-'));
+  const git = async (...args) => (await execFileAsync('git', args, { cwd: dir })).stdout;
+  const write = (name, content) => fs.writeFile(path.join(dir, name), content);
+  await git('init', '-b', 'main');
+  await write('.gitignore', '.x-code/\n');
+  await write('a.txt', '1\n2\n3\n');
+  await git('add', '.');
+  await git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'init');
+
+  const wt = await createTaskWorktree(dir, 'restore-1');
+  await fs.writeFile(path.join(wt.worktreePath, 'a.txt'), '1\nworker\n3\n');
+  await fs.writeFile(path.join(wt.worktreePath, 'new.bin'), Buffer.from([0, 1, 2, 255]));
+  const { diff } = await captureWorktreeDiff(wt.worktreePath);
+
+  const failed = await mergeDiffWithRollback(dir, diff, 'exit 1');
+  assert.equal(failed.ok, false);
+  assert.equal(await git('status', '--porcelain'), '');
+
+  await write('a.txt', '1\nuser\n3\n');
+  await git('add', 'a.txt');
+  const before = await git('status', '--porcelain');
+  const conflict = await mergeDiffWithRollback(dir, diff, '');
+  assert.equal(conflict.ok, false);
+  assert.equal(await fs.readFile(path.join(dir, 'a.txt'), 'utf8'), '1\nuser\n3\n');
+  assert.equal(await git('status', '--porcelain'), before);
+
+  await git('checkout', 'HEAD', '--', 'a.txt');
+  assert.equal((await mergeDiffWithRollback(dir, diff, '')).ok, true);
+  assert.deepEqual([...(await fs.readFile(path.join(dir, 'new.bin')))], [0, 1, 2, 255]);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('SQLite store updates task agent/model/protocol on conflict and cascades project deletion', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xcode-store-test-'));
+  const dbPath = path.join(tmpDir, 'test.sqlite');
+  const engine = new XCodeEngine(dbPath);
+  try {
+    const proj = await engine.addProject(tmpDir);
+    const conv = engine.createConversation({ projectId: proj.id, title: 'Store Test' });
+    const now = new Date().toISOString();
+
+    engine.store.addMessage({
+      id: 'm-1',
+      conversationId: conv.id,
+      senderRole: 'user',
+      content: 'hi',
+      createdAt: now
+    });
+    engine.saveNote(proj.id, 'arch', 'strict');
+    engine.saveAutomation({
+      name: 'Nightly',
+      projectId: proj.id,
+      cronExpression: '0 2 * * *',
+      mode: 'conductor',
+      chiefAgentId: 'antigravity',
+      workerAgentIds: [],
+      prompt: 'check',
+      enabled: true
+    });
+
+    const task = {
+      id: 'task-fallback-1',
+      conversationId: conv.id,
+      projectId: proj.id,
+      batchId: 'batch-1',
+      agentId: 'antigravity',
+      agentName: 'Antigravity',
+      model: 'gemini-pro',
+      protocol: 'acp',
+      kind: 'worker',
+      prompt: 'fix bug',
+      status: 'running',
+      filesChanged: [],
+      riskLevel: 'low',
+      riskReasons: [],
+      outputText: '',
+      createdAt: now
+    };
+    engine.store.saveTask(task);
+
+    // Simulate rate-limit fallback + protocol downgrade
+    engine.store.saveTask({
+      ...task,
+      agentId: 'codex',
+      agentName: 'ChatGPT Codex',
+      model: 'gpt-5-codex',
+      protocol: 'cli',
+      status: 'completed'
+    });
+
+    const reloaded = engine.store.getTask(task.id);
+    assert.equal(reloaded?.agentId, 'codex');
+    assert.equal(reloaded?.agentName, 'ChatGPT Codex');
+    assert.equal(reloaded?.model, 'gpt-5-codex');
+    assert.equal(reloaded?.protocol, 'cli');
+    assert.equal(engine.store.listTasksByBatch('batch-1').length, 1);
+    assert.equal(engine.store.countTasksByAgent().codex, 1);
+
+    await assert.rejects(() => engine.reviseTask(task.id, 'try again'), /worktree/i);
+
+    engine.deleteProject(proj.id);
+    assert.equal(engine.store.getProject(proj.id), undefined);
+    assert.equal(engine.listConversations(proj.id).length, 0);
+    assert.equal(engine.listMessages(conv.id).length, 0);
+    assert.equal(engine.listTasks({ projectId: proj.id }).length, 0);
+    assert.equal(engine.listNotes(proj.id).length, 0);
+    assert.equal(engine.listAutomations(proj.id).length, 0);
+  } finally {
+    engine.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

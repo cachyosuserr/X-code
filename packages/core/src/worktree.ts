@@ -70,10 +70,11 @@ export async function captureWorktreeDiff(worktreePath: string): Promise<{ diff:
       await runGit(worktreePath, ['add', '-N', '--', ...newFiles]);
     }
 
-    const { stdout: diff } = await runGit(worktreePath, ['diff', 'HEAD', '--', '.', ':!.x-code']);
+    const { stdout: diff } = await runGit(worktreePath, ['diff', '--binary', '--no-renames', 'HEAD', '--', '.', ':!.x-code']);
     const { stdout: nameOnly } = await runGit(worktreePath, [
       'diff',
       '--name-only',
+      '--no-renames',
       'HEAD',
       '--',
       '.',
@@ -129,6 +130,40 @@ export async function runVerifyCommand(
   }
 }
 
+// Restores the exact prior state, including uncommitted user edits and the staging area
+async function snapshotPatchTargets(projectDir: string, patchPath: string): Promise<() => Promise<void>> {
+  const { stdout: root } = await runGit(projectDir, ['rev-parse', '--show-toplevel']);
+  const { stdout: indexRel } = await runGit(projectDir, ['rev-parse', '--git-path', 'index']);
+  const { stdout: numstat } = await runGit(projectDir, ['apply', '--numstat', '-z', patchPath]);
+  const targets = numstat
+    .split('\0')
+    .filter(Boolean)
+    .map((entry) => path.join(root.trim(), entry.split('\t').slice(2).join('\t')));
+  const files = [...targets, path.resolve(projectDir, indexRel.trim())];
+  const saved = await Promise.all(
+    files.map(async (file) => {
+      const stat = await fs.lstat(file).catch(() => null);
+      if (!stat) return { file };
+      if (stat.isSymbolicLink()) return { file, link: await fs.readlink(file) };
+      return { file, content: await fs.readFile(file), mode: stat.mode };
+    })
+  );
+  return async () => {
+    for (const { file, link, content, mode } of saved) {
+      await fs.rm(file, { force: true });
+      if (link === undefined && content === undefined) continue;
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      if (link !== undefined) await fs.symlink(link, file);
+      else if (content !== undefined) {
+        await fs.writeFile(file, content);
+        await fs.chmod(file, mode & 0o7777);
+      }
+    }
+    // Rewritten files have new timestamps; exits non-zero when the user has unstaged edits
+    await runGit(projectDir, ['update-index', '-q', '--refresh']).catch(() => undefined);
+  };
+}
+
 export async function mergeDiffWithRollback(
   projectDir: string,
   diff: string,
@@ -142,9 +177,12 @@ export async function mergeDiffWithRollback(
   await fs.mkdir(path.dirname(tmpPatch), { recursive: true });
   await fs.writeFile(tmpPatch, diff, 'utf8');
 
+  let restore: (() => Promise<void>) | undefined;
   try {
+    restore = await snapshotPatchTargets(projectDir, tmpPatch);
     await runGit(projectDir, ['apply', '--3way', tmpPatch]);
   } catch (err) {
+    await restore?.();
     await fs.rm(tmpPatch, { force: true }).catch(() => undefined);
     return {
       ok: false,
@@ -154,11 +192,7 @@ export async function mergeDiffWithRollback(
 
   const verify = await runVerifyCommand(projectDir, verifyCommand);
   if (!verify.passed) {
-    // Automatic rollback (revert both working tree and index entries touched by --3way)
-    await runGit(projectDir, ['apply', '-R', '--index', tmpPatch]).catch(async () => {
-      await runGit(projectDir, ['apply', '-R', tmpPatch]).catch(() => undefined);
-      await runGit(projectDir, ['reset', 'HEAD']).catch(() => undefined);
-    });
+    await restore();
     await fs.rm(tmpPatch, { force: true }).catch(() => undefined);
     return {
       ok: false,

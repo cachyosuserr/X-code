@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -39,6 +38,7 @@ import type {
   SendPromptRequest,
   TaskRecord
 } from '@x-code/shared';
+import { hostMcpBridge, type McpBridgeHost } from './mcp-host.js';
 import { decidePermission } from './permissions.js';
 import { assessPatchRisk } from './risk.js';
 import { buildBwrapSpawn, findSensitiveFiles, isBwrapAvailable } from './sandbox.js';
@@ -178,30 +178,73 @@ function extractMentionedAgentIds(prompt: string, availableIds: string[]): strin
   return found;
 }
 
-async function resolveXCodeMcpCommand(
-  projectPath: string,
-  allowMerge: boolean
-): Promise<{
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const concurrency = Math.max(1, Math.min(Math.floor(limit) || 1, items.length));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  const runWorker = async () => {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= items.length) return;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+  return results;
+}
+
+export async function resolveXCodeMcpCommand(socketPath: string): Promise<{
   command: string;
   args: string[];
   env?: Record<string, string>;
 }> {
-  const mcpArgs = ['mcp', '--project', projectPath, ...(allowMerge ? [] : ['--no-merge'])];
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const localCli = path.resolve(here, '../../../apps/cli/dist/cli.js');
-  try {
-    await fs.access(localCli);
-    return {
-      command: process.execPath,
-      args: [localCli, ...mcpArgs],
-      env: process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : undefined
-    };
-  } catch {
-    return {
-      command: 'x-code',
-      args: mcpArgs
-    };
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  const electronEnv = process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : undefined;
+
+  const bridgeCandidates = [
+    ...(resourcesPath ? [path.join(resourcesPath, 'app.asar.unpacked', 'dist', 'main', 'mcp-bridge.cjs')] : []),
+    path.resolve(here, '../../../apps/desktop/dist/main/mcp-bridge.cjs')
+  ];
+  for (const bridgeScript of bridgeCandidates) {
+    try {
+      await fs.access(bridgeScript);
+      return {
+        command: process.execPath,
+        args: [bridgeScript, '--connect', socketPath],
+        env: electronEnv
+      };
+    } catch {
+      // try next candidate
+    }
   }
+
+  const cliCandidates = [
+    path.resolve(here, '../../../apps/cli/dist/cli.js'),
+    path.resolve(here, '../../cli/dist/cli.js'),
+    ...(resourcesPath ? [path.join(resourcesPath, 'cli', 'dist', 'cli.js')] : [])
+  ];
+  const mcpArgs = ['mcp', '--connect', socketPath];
+  for (const localCli of cliCandidates) {
+    try {
+      await fs.access(localCli);
+      return {
+        command: process.execPath,
+        args: [localCli, ...mcpArgs],
+        env: electronEnv
+      };
+    } catch {
+      // try next candidate
+    }
+  }
+  return { command: 'x-code', args: mcpArgs };
 }
 
 export class XCodeEngine extends EventEmitter {
@@ -213,7 +256,7 @@ export class XCodeEngine extends EventEmitter {
     string,
     { request: PermissionRequest; resolve: (decision: PermissionDecision) => void }
   >();
-  private unattendedConversations = new Set<string>();
+  private unattendedCounts = new Map<string, number>();
   interactivePermissions = false;
 
   constructor(dbPath: string = path.join(getXCodeDataDir(), 'x-code.sqlite')) {
@@ -483,7 +526,7 @@ export class XCodeEngine extends EventEmitter {
   async getUsageSnapshots(): Promise<AgentUsageSnapshot[]> {
     const installed = this.agents.filter((a) => a.status === 'installed');
     const allEvents = this.store.listRateLimitEvents(500);
-    const allTasks = this.store.listTasks();
+    const taskCounts = this.store.countTasksByAgent();
     const cooldowns = this.store.getAgentCooldowns();
     const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
 
@@ -492,7 +535,7 @@ export class XCodeEngine extends EventEmitter {
         const events = allEvents.filter((e) => e.agentId === agent.id);
         const recent = events.filter((e) => new Date(e.createdAt).getTime() >= dayAgo);
         const last = events[0];
-        const xcodeTaskCount = allTasks.filter((t) => t.agentId === agent.id).length;
+        const xcodeTaskCount = taskCounts[agent.id] ?? 0;
 
         return probeAgentUsage(agent, {
           rateLimitCount: events.length,
@@ -511,12 +554,28 @@ export class XCodeEngine extends EventEmitter {
     req: SendPromptRequest,
     { unattended = false }: { unattended?: boolean } = {}
   ): Promise<{ userMessage: MessageRecord; tasks: TaskRecord[] }> {
-    if (unattended) this.unattendedConversations.add(req.conversationId);
-    else this.unattendedConversations.delete(req.conversationId);
+    if (unattended) {
+      this.unattendedCounts.set(req.conversationId, (this.unattendedCounts.get(req.conversationId) ?? 0) + 1);
+    }
+    try {
+      return await this.executePrompt(req);
+    } finally {
+      if (unattended) {
+        const remaining = (this.unattendedCounts.get(req.conversationId) ?? 1) - 1;
+        if (remaining <= 0) this.unattendedCounts.delete(req.conversationId);
+        else this.unattendedCounts.set(req.conversationId, remaining);
+      }
+    }
+  }
+
+  private async executePrompt(
+    req: SendPromptRequest
+  ): Promise<{ userMessage: MessageRecord; tasks: TaskRecord[] }> {
     const conv = this.store.getConversation(req.conversationId);
     if (!conv) throw new Error(`Konuşma bulunamadı: ${req.conversationId}`);
     const project = this.store.getProject(conv.projectId);
     if (!project) throw new Error(`Proje bulunamadı: ${conv.projectId}`);
+    const maxParallel = this.store.getSettings().maxParallelWorkers;
 
     const updatedConv: ConversationRecord = {
       ...conv,
@@ -615,22 +674,20 @@ export class XCodeEngine extends EventEmitter {
         enrichedPrompt
       ].join('\n');
 
-      const proposals = await Promise.all(
-        councilPool.map((member) =>
-          this.runSingleTask({
-            conversationId: conv.id,
-            project,
-            batchId,
-            agentId: member.id,
-            model: member.selectedModel,
-            effort: member.selectedEffort,
-            prompt: proposalPrompt,
-            kind: 'reviewer',
-            isolationMode: 'local',
-            approvalMode: 'plan',
-            readOnly: true
-          })
-        )
+      const proposals = await runWithConcurrency(councilPool, maxParallel, (member) =>
+        this.runSingleTask({
+          conversationId: conv.id,
+          project,
+          batchId,
+          agentId: member.id,
+          model: member.selectedModel,
+          effort: member.selectedEffort,
+          prompt: proposalPrompt,
+          kind: 'reviewer',
+          isolationMode: 'local',
+          approvalMode: 'plan',
+          readOnly: true
+        })
       );
 
       const summaryInput = proposals
@@ -737,7 +794,7 @@ export class XCodeEngine extends EventEmitter {
 
       const batchId = crypto.randomUUID();
       if (req.mode === 'broadcast' && req.batchTasks && req.batchTasks.length > 0) {
-        const promises = req.batchTasks.map((subPrompt, i) => {
+        const tasks = await runWithConcurrency(req.batchTasks, maxParallel, (subPrompt, i) => {
           const worker = activePool[i % activePool.length];
           return this.runSingleTask({
             conversationId: conv.id,
@@ -752,11 +809,10 @@ export class XCodeEngine extends EventEmitter {
             approvalMode: req.approvalMode
           });
         });
-        const tasks = await Promise.all(promises);
         return { userMessage, tasks };
       }
 
-      const promises = activePool.map((worker) =>
+      const tasks = await runWithConcurrency(activePool, maxParallel, (worker) =>
         this.runSingleTask({
           conversationId: conv.id,
           project,
@@ -770,7 +826,6 @@ export class XCodeEngine extends EventEmitter {
           approvalMode: req.approvalMode
         })
       );
-      const tasks = await Promise.all(promises);
       return { userMessage, tasks };
     }
 
@@ -803,7 +858,7 @@ export class XCodeEngine extends EventEmitter {
 
     const chiefPrompt = [
       'Sen X-code Orkestra Şefi (Conductor) olarak görev yapıyorsun.',
-      `Çalışma Dizini: ${project.path}`,
+      'Yalnızca bulunduğun çalışma dizininde (projenin izole kopyası) çalış; değişiklikler kullanıcı onayıyla ana projeye aktarılır.',
       'Aktif Yardımcı AI Ajanları ve Uzmanlık Alanları:',
       workerSummary,
       notesBlock,
@@ -842,20 +897,18 @@ export class XCodeEngine extends EventEmitter {
           conv.id,
           `Orkestra Şefi ${validDelegations.length} alt görevi uzman işçi ajanlara paralel dağıttı.`
         );
-        const results = await Promise.all(
-          validDelegations.map((d) =>
-            this.runSingleTask({
-              conversationId: conv.id,
-              project,
-              batchId,
-              agentId: d.agentId,
-              model: d.model,
-              prompt: d.prompt,
-              kind: 'worker',
-              isolationMode: 'worktree',
-              approvalMode: req.approvalMode
-            })
-          )
+        const results = await runWithConcurrency(validDelegations, maxParallel, (d) =>
+          this.runSingleTask({
+            conversationId: conv.id,
+            project,
+            batchId,
+            agentId: d.agentId,
+            model: d.model,
+            prompt: d.prompt,
+            kind: 'worker',
+            isolationMode: 'worktree',
+            approvalMode: req.approvalMode
+          })
         );
         delegatedTasks.push(...results);
       }
@@ -865,7 +918,7 @@ export class XCodeEngine extends EventEmitter {
   }
 
   async synthesizeArenaBatch(batchId: string, chiefAgentId: string): Promise<TaskRecord> {
-    const batchTasks = this.store.listTasks().filter((t) => t.batchId === batchId);
+    const batchTasks = this.store.listTasksByBatch(batchId);
     if (batchTasks.length === 0) throw new Error('Arena grubu bulunamadı.');
 
     const first = batchTasks[0];
@@ -982,7 +1035,7 @@ export class XCodeEngine extends EventEmitter {
     this.activeControllers.set(taskId, controller);
     controller.signal.addEventListener('abort', () => this.rejectTaskPermissions(taskId), { once: true });
 
-    const wantsSandbox = settings.enableSandbox && !opts.attachOrchestratorMcp;
+    const wantsSandbox = settings.enableSandbox;
     const useBwrap = wantsSandbox && (await isBwrapAvailable());
     if (wantsSandbox && !useBwrap) {
       this.emitEvent({
@@ -1015,182 +1068,202 @@ export class XCodeEngine extends EventEmitter {
 
     let mcpServers: ProtocolExecutionRequest['mcpServers'];
     let mcpConfigPath: string | undefined;
-    if (opts.attachOrchestratorMcp) {
-      const mcpCmd = await resolveXCodeMcpCommand(opts.project.path, opts.approvalMode === 'turbo');
-      mcpServers = [
-        {
-          name: 'x-code-orchestrator',
-          ...mcpCmd
-        }
-      ];
-      mcpConfigPath = path.join(os.tmpdir(), `x-code-mcp-${taskId}.json`);
-      await fs.writeFile(
-        mcpConfigPath,
-        JSON.stringify(
-          {
-            mcpServers: {
-              'x-code-orchestrator': mcpCmd
-            }
-          },
-          null,
-          2
-        ),
-        'utf8'
-      );
-    }
+    let mcpHost: McpBridgeHost | undefined;
+    let result: Awaited<ReturnType<typeof executeWithProtocolNegotiation>>;
 
-    const approvalMode = opts.readOnly ? 'plan' : opts.approvalMode;
-    let allowWholeTask = false;
-    const onPermission = async (request: AcpPermissionRequest): Promise<boolean> => {
-      const policy = await decidePermission(request, {
+    try {
+      if (opts.attachOrchestratorMcp) {
+        // Outside /tmp, which the sandbox replaces with an empty tmpfs
+        const runDir = path.join(getXCodeDataDir(), 'run');
+        mcpHost = await hostMcpBridge(
+          this.createMcpBridge(opts.project.id, opts.conversationId, {
+            allowMerge: opts.approvalMode === 'turbo',
+            approvalMode: opts.approvalMode
+          }),
+          path.join(runDir, `${taskId.slice(0, 13)}.sock`)
+        );
+        const mcpCmd = await resolveXCodeMcpCommand(mcpHost.socketPath);
+        mcpServers = [
+          {
+            name: 'x-code-orchestrator',
+            ...mcpCmd
+          }
+        ];
+        mcpConfigPath = path.join(runDir, `mcp-${taskId}.json`);
+        await fs.writeFile(
+          mcpConfigPath,
+          JSON.stringify(
+            {
+              mcpServers: {
+                'x-code-orchestrator': mcpCmd
+              }
+            },
+            null,
+            2
+          ),
+          'utf8'
+        );
+      }
+
+      const approvalMode = opts.readOnly ? 'plan' : opts.approvalMode;
+      let allowWholeTask = false;
+      const onPermission = async (request: AcpPermissionRequest): Promise<boolean> => {
+        const policy = await decidePermission(request, {
+          approvalMode,
+          workdir: worktreePath,
+          isolated: worktreePath !== opts.project.path,
+          sandboxed: useBwrap,
+          interactive: this.interactivePermissions && !this.unattendedCounts.has(opts.conversationId),
+          orchestratorAttached: Boolean(opts.attachOrchestratorMcp),
+          deniedPaths: sensitiveFiles
+        });
+        if (policy !== 'ask') {
+          if (policy === 'reject') {
+            this.emitEvent({
+              type: 'status',
+              conversationId: opts.conversationId,
+              taskId,
+              agentId: task.agentId,
+              text: `İzin otomatik reddedildi: ${request.title}`
+            });
+          }
+          return policy === 'allow';
+        }
+        if (allowWholeTask) return true;
+        const decision = await this.askPermission(
+          {
+            ...request,
+            taskId,
+            conversationId: opts.conversationId,
+            agentId: task.agentId,
+            agentName: task.agentName,
+            sandboxed: useBwrap
+          },
+          controller.signal
+        );
+        if (decision === 'allow_task') {
+          allowWholeTask = true;
+          for (const { request: other } of this.pendingPermissions.values()) {
+            if (other.taskId === taskId) this.respondToPermission(other.id, 'allow_once');
+          }
+        }
+        return decision !== 'reject';
+      };
+
+      const execReq: ProtocolExecutionRequest = {
+        agent,
+        prompt: opts.prompt,
+        cwd: worktreePath,
+        model: task.model,
+        effort: opts.effort ?? agent.selectedEffort,
         approvalMode,
-        workdir: worktreePath,
-        isolated: worktreePath !== opts.project.path,
-        sandboxed: useBwrap,
-        interactive: this.interactivePermissions && !this.unattendedConversations.has(opts.conversationId),
-        orchestratorAttached: Boolean(opts.attachOrchestratorMcp),
-        deniedPaths: sensitiveFiles
-      });
-      if (policy !== 'ask') {
-        if (policy === 'reject') {
+        onPermission,
+        mcpServers,
+        mcpConfigPath,
+        idleTimeoutMs: settings.idleTimeoutSec * 1000,
+        signal: controller.signal,
+        wrapSpawn: wrapSpawnFor(agent.id),
+        deniedPaths: sensitiveFiles,
+        onChunk: (chunk) => {
+          task.outputText += chunk;
+          this.emitEvent({
+            type: 'chunk',
+            conversationId: opts.conversationId,
+            taskId,
+            agentId: agent.id,
+            protocol: task.protocol,
+            text: chunk
+          });
+        },
+        onToolCall: (toolName, detail) => {
+          this.emitEvent({
+            type: 'tool_call',
+            conversationId: opts.conversationId,
+            taskId,
+            agentId: agent.id,
+            toolName,
+            text: detail
+          });
+        },
+        onStatus: (statusText) => {
           this.emitEvent({
             type: 'status',
             conversationId: opts.conversationId,
             taskId,
-            agentId: task.agentId,
-            text: `İzin otomatik reddedildi: ${request.title}`
+            agentId: agent.id,
+            text: statusText
           });
         }
-        return policy === 'allow';
-      }
-      if (allowWholeTask) return true;
-      const decision = await this.askPermission(
-        {
-          ...request,
+      };
+
+      result = await executeWithProtocolNegotiation(execReq);
+      this.rejectTaskPermissions(taskId);
+
+      // Rate-limit automatic fallback + persistent event logging
+      if (result.rateLimited && !controller.signal.aborted) {
+        const cooldownUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+        this.store.setAgentCooldown(agent.id, cooldownUntil);
+
+        const cooldowns = this.store.getAgentCooldowns();
+        const orderIndex = (id: string) => {
+          const idx = settings.fallbackOrder.indexOf(id);
+          return idx === -1 ? Number.MAX_SAFE_INTEGER : idx;
+        };
+        const candidates = this.getEnabledWorkers(agent.id)
+          .filter((a) => a.role !== 'reviewer')
+          .sort((a, b) => orderIndex(a.id) - orderIndex(b.id));
+        const fallback = candidates.find((a) => !cooldowns[a.id]) ?? candidates[0];
+
+        const rateEvent: RateLimitEvent = {
+          id: crypto.randomUUID(),
+          agentId: agent.id,
+          agentName: agent.name,
+          model: task.model,
+          protocol: result.protocol,
           taskId,
+          errorText: (result.error ?? result.stderr ?? 'Rate limit / 429').slice(0, 600),
+          fallbackAgentId: fallback?.id,
+          fallbackAgentName: fallback?.name,
+          createdAt: new Date().toISOString()
+        };
+        this.store.addRateLimitEvent(rateEvent);
+        this.emitEvent({
+          type: 'rate_limit',
           conversationId: opts.conversationId,
-          agentId: task.agentId,
-          agentName: task.agentName,
-          sandboxed: useBwrap
-        },
-        controller.signal
-      );
-      if (decision === 'allow_task') {
-        allowWholeTask = true;
-        for (const { request: other } of this.pendingPermissions.values()) {
-          if (other.taskId === taskId) this.respondToPermission(other.id, 'allow_once');
+          taskId,
+          agentId: agent.id,
+          payload: rateEvent,
+          text: `${agent.name} (${task.model}) kota/429 sınırına takıldı.`
+        });
+
+        if (fallback) {
+          this.emitEvent({
+            type: 'status',
+            conversationId: opts.conversationId,
+            taskId,
+            agentId: fallback.id,
+            text: `${agent.name} kota sınırına ulaştı (429) — yedek ajan ${fallback.name} devreye alınıyor...`
+          });
+          task.agentId = fallback.id;
+          task.agentName = fallback.name;
+          task.model = fallback.selectedModel;
+          result = await executeWithProtocolNegotiation({
+            ...execReq,
+            agent: fallback,
+            model: fallback.selectedModel,
+            effort: fallback.selectedEffort,
+            wrapSpawn: wrapSpawnFor(fallback.id)
+          });
         }
       }
-      return decision !== 'reject';
-    };
-
-    const execReq: ProtocolExecutionRequest = {
-      agent,
-      prompt: opts.prompt,
-      cwd: worktreePath,
-      model: task.model,
-      effort: opts.effort ?? agent.selectedEffort,
-      approvalMode,
-      onPermission,
-      mcpServers,
-      mcpConfigPath,
-      idleTimeoutMs: settings.idleTimeoutSec * 1000,
-      signal: controller.signal,
-      wrapSpawn: wrapSpawnFor(agent.id),
-      deniedPaths: sensitiveFiles,
-      onChunk: (chunk) => {
-        task.outputText += chunk;
-        this.emitEvent({
-          type: 'chunk',
-          conversationId: opts.conversationId,
-          taskId,
-          agentId: agent.id,
-          protocol: task.protocol,
-          text: chunk
-        });
-      },
-      onToolCall: (toolName, detail) => {
-        this.emitEvent({
-          type: 'tool_call',
-          conversationId: opts.conversationId,
-          taskId,
-          agentId: agent.id,
-          toolName,
-          text: detail
-        });
-      },
-      onStatus: (statusText) => {
-        this.emitEvent({
-          type: 'status',
-          conversationId: opts.conversationId,
-          taskId,
-          agentId: agent.id,
-          text: statusText
-        });
-      }
-    };
-
-    let result = await executeWithProtocolNegotiation(execReq);
-    this.rejectTaskPermissions(taskId);
-    if (mcpConfigPath) {
-      await fs.rm(mcpConfigPath, { force: true }).catch(() => undefined);
-    }
-
-    // Rate-limit automatic fallback + persistent event logging
-    if (result.rateLimited && !controller.signal.aborted) {
-      const cooldownUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-      this.store.setAgentCooldown(agent.id, cooldownUntil);
-
-      const cooldowns = this.store.getAgentCooldowns();
-      const fallback = this.getEnabledWorkers(agent.id).find(
-        (a) => a.role !== 'reviewer' && !cooldowns[a.id]
-      ) ?? this.getEnabledWorkers(agent.id).find((a) => a.role !== 'reviewer');
-
-      const rateEvent: RateLimitEvent = {
-        id: crypto.randomUUID(),
-        agentId: agent.id,
-        agentName: agent.name,
-        model: task.model,
-        protocol: result.protocol,
-        taskId,
-        errorText: (result.error ?? result.stderr ?? 'Rate limit / 429').slice(0, 600),
-        fallbackAgentId: fallback?.id,
-        fallbackAgentName: fallback?.name,
-        createdAt: new Date().toISOString()
-      };
-      this.store.addRateLimitEvent(rateEvent);
-      this.emitEvent({
-        type: 'rate_limit',
-        conversationId: opts.conversationId,
-        taskId,
-        agentId: agent.id,
-        payload: rateEvent,
-        text: `${agent.name} (${task.model}) kota/429 sınırına takıldı.`
-      });
-
-      if (fallback) {
-        this.emitEvent({
-          type: 'status',
-          conversationId: opts.conversationId,
-          taskId,
-          agentId: fallback.id,
-          text: `${agent.name} kota sınırına ulaştı (429) — yedek ajan ${fallback.name} devreye alınıyor...`
-        });
-        task.agentId = fallback.id;
-        task.agentName = fallback.name;
-        task.model = fallback.selectedModel;
-        result = await executeWithProtocolNegotiation({
-          ...execReq,
-          agent: fallback,
-          model: fallback.selectedModel,
-          effort: fallback.selectedEffort,
-          wrapSpawn: wrapSpawnFor(fallback.id)
-        });
+    } finally {
+      this.rejectTaskPermissions(taskId);
+      this.activeControllers.delete(taskId);
+      mcpHost?.close();
+      if (mcpConfigPath) {
+        await fs.rm(mcpConfigPath, { force: true }).catch(() => undefined);
       }
     }
-
-    this.rejectTaskPermissions(taskId);
-    this.activeControllers.delete(taskId);
 
     task.protocol = result.protocol;
     task.model = result.model ?? task.model;
@@ -1200,6 +1273,11 @@ export class XCodeEngine extends EventEmitter {
     if (controller.signal.aborted) {
       task.status = 'cancelled';
       task.error = 'Kullanıcı tarafından iptal edildi.';
+      if (!opts.existingWorktreePath && worktreePath !== opts.project.path) {
+        await cleanupWorktree(opts.project.path, worktreePath, branchName);
+        task.worktreePath = undefined;
+        task.branchName = undefined;
+      }
     } else if (!result.ok) {
       task.status = 'failed';
       task.error = result.error ?? result.stderr;
@@ -1259,9 +1337,14 @@ export class XCodeEngine extends EventEmitter {
     if (ctrl) ctrl.abort();
     const task = this.store.getTask(taskId);
     if (!task) return undefined;
-    const project = this.store.getProject(task.projectId);
-    if (project && task.worktreePath) {
-      await cleanupWorktree(project.path, task.worktreePath, task.branchName);
+    // Active tasks clean up their worktree once their process group exits in runSingleTask
+    if (!ctrl) {
+      const project = this.store.getProject(task.projectId);
+      if (project && task.worktreePath && task.worktreePath !== project.path) {
+        await cleanupWorktree(project.path, task.worktreePath, task.branchName);
+        task.worktreePath = undefined;
+        task.branchName = undefined;
+      }
     }
     task.status = 'cancelled';
     task.finishedAt = new Date().toISOString();
@@ -1271,17 +1354,14 @@ export class XCodeEngine extends EventEmitter {
   }
 
   async approveAndMergeTask(taskId: string): Promise<{ ok: boolean; task?: TaskRecord; error?: string }> {
-    let result: { ok: boolean; task?: TaskRecord; error?: string } = { ok: false };
-    this.mergeQueue = this.mergeQueue.then(async () => {
+    const run = this.mergeQueue.then(async (): Promise<{ ok: boolean; task?: TaskRecord; error?: string }> => {
       const task = this.store.getTask(taskId);
       if (!task) {
-        result = { ok: false, error: 'Görev bulunamadı.' };
-        return;
+        return { ok: false, error: 'Görev bulunamadı.' };
       }
       const project = this.store.getProject(task.projectId);
       if (!project) {
-        result = { ok: false, error: 'Proje bulunamadı.' };
-        return;
+        return { ok: false, error: 'Proje bulunamadı.' };
       }
 
       const settings = this.store.getSettings();
@@ -1291,29 +1371,36 @@ export class XCodeEngine extends EventEmitter {
         task.verifyOutput = mergeRes.verifyOutput ?? task.verifyOutput;
         this.store.saveTask(task);
         this.emitEvent({ type: 'task_updated', conversationId: task.conversationId, taskId, payload: task });
-        result = { ok: false, task, error: mergeRes.error };
-        return;
+        return { ok: false, task, error: mergeRes.error };
       }
 
       task.status = 'merged';
+      task.error = undefined;
       task.verifyPassed = true;
       task.verifyOutput = mergeRes.verifyOutput ?? task.verifyOutput;
       await cleanupWorktree(project.path, task.worktreePath, task.branchName);
+      task.worktreePath = undefined;
+      task.branchName = undefined;
       this.store.saveTask(task);
       this.emitEvent({ type: 'task_updated', conversationId: task.conversationId, taskId, payload: task });
-      result = { ok: true, task };
+      return { ok: true, task };
     });
 
-    await this.mergeQueue;
-    return result;
+    this.mergeQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
   }
 
   async rejectTask(taskId: string): Promise<TaskRecord | undefined> {
     const task = this.store.getTask(taskId);
     if (!task) return undefined;
     const project = this.store.getProject(task.projectId);
-    if (project && task.worktreePath) {
+    if (project && task.worktreePath && task.worktreePath !== project.path) {
       await cleanupWorktree(project.path, task.worktreePath, task.branchName);
+      task.worktreePath = undefined;
+      task.branchName = undefined;
     }
     task.status = 'rejected';
     this.store.saveTask(task);
@@ -1326,6 +1413,15 @@ export class XCodeEngine extends EventEmitter {
     if (!task) throw new Error('Görev bulunamadı.');
     const project = this.store.getProject(task.projectId);
     if (!project) throw new Error('Proje bulunamadı.');
+
+    let reviewWorkdir = project.path;
+    if (task.worktreePath) {
+      const exists = await fs.access(task.worktreePath).then(
+        () => true,
+        () => false
+      );
+      if (exists) reviewWorkdir = task.worktreePath;
+    }
 
     const reviewPrompt = [
       'Aşağıdaki kod değişikliğini (unified diff) güvenlik, hata, performans ve mimari açısından salt-okunur olarak incele.',
@@ -1344,7 +1440,7 @@ export class XCodeEngine extends EventEmitter {
       kind: 'reviewer',
       isolationMode: 'local',
       approvalMode: 'plan',
-      existingWorktreePath: task.worktreePath ?? project.path,
+      existingWorktreePath: reviewWorkdir,
       readOnly: true
     });
 
@@ -1359,6 +1455,16 @@ export class XCodeEngine extends EventEmitter {
     if (!task) throw new Error('Görev bulunamadı.');
     const project = this.store.getProject(task.projectId);
     if (!project) throw new Error('Proje bulunamadı.');
+    if (!task.worktreePath) {
+      throw new Error('Bu görevin izole worktree dizini artık mevcut değil (birleştirilmiş veya reddedilmiş olabilir).');
+    }
+    const exists = await fs.access(task.worktreePath).then(
+      () => true,
+      () => false
+    );
+    if (!exists) {
+      throw new Error(`Worktree dizini bulunamadı: ${task.worktreePath}`);
+    }
 
     return this.runSingleTask({
       conversationId: task.conversationId,
@@ -1395,7 +1501,7 @@ export class XCodeEngine extends EventEmitter {
   createMcpBridge(
     projectId: string,
     defaultConversationId: string,
-    { allowMerge = true }: { allowMerge?: boolean } = {}
+    { allowMerge = true, approvalMode = 'safe' }: { allowMerge?: boolean; approvalMode?: ApprovalMode } = {}
   ): McpOrchestratorBridge {
     return {
       listWorkers: async () =>
@@ -1423,7 +1529,7 @@ export class XCodeEngine extends EventEmitter {
           prompt,
           kind: 'worker',
           isolationMode: 'worktree',
-          approvalMode: 'safe'
+          approvalMode
         });
       },
       broadcastTask: async ({ prompt, agentIds, conversationId }) => {
@@ -1433,20 +1539,19 @@ export class XCodeEngine extends EventEmitter {
           (w) => !agentIds || agentIds.length === 0 || agentIds.includes(w.id)
         );
         const batchId = crypto.randomUUID();
-        return Promise.all(
-          pool.map((w) =>
-            this.runSingleTask({
-              conversationId: conversationId ?? defaultConversationId,
-              project,
-              batchId,
-              agentId: w.id,
-              model: w.selectedModel,
-              prompt,
-              kind: 'broadcast',
-              isolationMode: 'worktree',
-              approvalMode: 'safe'
-            })
-          )
+        const maxParallel = this.store.getSettings().maxParallelWorkers;
+        return runWithConcurrency(pool, maxParallel, (w) =>
+          this.runSingleTask({
+            conversationId: conversationId ?? defaultConversationId,
+            project,
+            batchId,
+            agentId: w.id,
+            model: w.selectedModel,
+            prompt,
+            kind: 'broadcast',
+            isolationMode: 'worktree',
+            approvalMode
+          })
         );
       },
       getTaskStatus: async (taskId) => this.store.getTask(taskId) ?? { error: 'Not found' },

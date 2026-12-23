@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { APP_VERSION } from '@x-code/shared';
 import { z } from 'zod';
 
 export interface McpOrchestratorBridge {
@@ -40,7 +41,7 @@ function asText(data: unknown) {
 export function createOrchestratorMcpServer(bridge: McpOrchestratorBridge): McpServer {
   const server = new McpServer({
     name: 'x-code-orchestrator',
-    version: '2.0.0'
+    version: APP_VERSION
   });
 
   server.tool(

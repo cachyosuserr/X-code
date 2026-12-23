@@ -1,6 +1,6 @@
 import { app } from 'electron';
 import electronUpdater from 'electron-updater';
-import type { AppUpdateStatus } from '@x-code/shared';
+import { APP_VERSION, type AppUpdateStatus } from '@x-code/shared';
 
 const { autoUpdater } = electronUpdater;
 
@@ -23,7 +23,7 @@ export class AppUpdaterController {
   constructor(onChange: (status: AppUpdateStatus) => void) {
     this.onChange = onChange;
     this.status = {
-      currentVersion: app.getVersion() || '2.0.0',
+      currentVersion: app.getVersion() || APP_VERSION,
       status: 'idle',
       releaseUrl: GITHUB_RELEASES_WEB
     };
@@ -81,7 +81,7 @@ export class AppUpdaterController {
       const timer = setTimeout(() => controller.abort(), 5000);
       const res = await fetch(GITHUB_RELEASES_API, {
         signal: controller.signal,
-        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'X-code-Desktop/2.0.0' }
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': `X-code-Desktop/${APP_VERSION}` }
       });
       clearTimeout(timer);
 

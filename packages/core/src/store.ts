@@ -159,6 +159,14 @@ export class XCodeStore {
         agent_id TEXT PRIMARY KEY,
         cooldown_until TEXT NOT NULL
       );
+
+      CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, created_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_tasks_conversation ON tasks(conversation_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_tasks_batch ON tasks(batch_id);
+      CREATE INDEX IF NOT EXISTS idx_notes_project ON project_notes(project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_rate_limit_agent ON rate_limit_events(agent_id, created_at DESC);
     `);
 
     // Safe forward migrations for existing v2 SQLite databases
@@ -200,28 +208,45 @@ export class XCodeStore {
   }
 
   // --- Agent Prefs ---
+  private mapAgentPrefsRow(r: Record<string, unknown>): StoredAgentPrefs {
+    let specialties: string[] | undefined;
+    if (typeof r.specialties_json === 'string' && r.specialties_json) {
+      try {
+        const parsed = JSON.parse(r.specialties_json);
+        if (Array.isArray(parsed)) specialties = parsed.map(String);
+      } catch {
+        // ignore corrupted specialties json
+      }
+    }
+    return {
+      enabled: r.enabled === null || r.enabled === undefined ? undefined : Boolean(r.enabled),
+      role: (r.role as StoredAgentPrefs['role']) ?? undefined,
+      preferredProtocol: (r.preferred_protocol as StoredAgentPrefs['preferredProtocol']) ?? undefined,
+      selectedModel: (r.selected_model as string | null) ?? undefined,
+      selectedEffort: (r.selected_effort as StoredAgentPrefs['selectedEffort']) ?? undefined,
+      specialties,
+      fallbackPriority: typeof r.fallback_priority === 'number' ? r.fallback_priority : undefined
+    };
+  }
+
   getAllAgentPrefs(): Record<string, StoredAgentPrefs> {
     const rows = this.db.prepare('SELECT * FROM agent_prefs').all() as Array<Record<string, unknown>>;
     const out: Record<string, StoredAgentPrefs> = {};
     for (const r of rows) {
-      out[String(r.agent_id)] = {
-        enabled: r.enabled === null || r.enabled === undefined ? undefined : Boolean(r.enabled),
-        role: (r.role as StoredAgentPrefs['role']) ?? undefined,
-        preferredProtocol: (r.preferred_protocol as StoredAgentPrefs['preferredProtocol']) ?? undefined,
-        selectedModel: (r.selected_model as string | null) ?? undefined,
-        selectedEffort: (r.selected_effort as StoredAgentPrefs['selectedEffort']) ?? undefined,
-        specialties:
-          typeof r.specialties_json === 'string' && r.specialties_json
-            ? (JSON.parse(r.specialties_json) as string[])
-            : undefined,
-        fallbackPriority: typeof r.fallback_priority === 'number' ? r.fallback_priority : undefined
-      };
+      out[String(r.agent_id)] = this.mapAgentPrefsRow(r);
     }
     return out;
   }
 
+  getAgentPrefs(agentId: string): StoredAgentPrefs {
+    const row = this.db.prepare('SELECT * FROM agent_prefs WHERE agent_id = ?').get(agentId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapAgentPrefsRow(row) : {};
+  }
+
   saveAgentPrefs(agentId: string, patch: AgentUpdatePatch): void {
-    const existing = this.getAllAgentPrefs()[agentId] ?? {};
+    const existing = this.getAgentPrefs(agentId);
     const next: StoredAgentPrefs = {
       enabled: patch.enabled !== undefined ? patch.enabled : existing.enabled,
       role: patch.role !== undefined ? patch.role : existing.role,
@@ -259,11 +284,8 @@ export class XCodeStore {
   }
 
   // --- Projects ---
-  listProjects(): ProjectRecord[] {
-    const rows = this.db
-      .prepare('SELECT * FROM projects ORDER BY last_opened_at DESC')
-      .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
+  private mapProjectRow(r: Record<string, unknown>): ProjectRecord {
+    return {
       id: String(r.id),
       name: String(r.name),
       path: String(r.path),
@@ -271,11 +293,21 @@ export class XCodeStore {
       gitBranch: String(r.git_branch),
       createdAt: String(r.created_at),
       lastOpenedAt: String(r.last_opened_at)
-    }));
+    };
+  }
+
+  listProjects(): ProjectRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM projects ORDER BY last_opened_at DESC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapProjectRow(r));
   }
 
   getProject(id: string): ProjectRecord | undefined {
-    return this.listProjects().find((p) => p.id === id);
+    const row = this.db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapProjectRow(row) : undefined;
   }
 
   upsertProject(project: ProjectRecord): ProjectRecord {
@@ -298,24 +330,33 @@ export class XCodeStore {
         project.createdAt,
         project.lastOpenedAt
       );
-    return this.listProjects().find((p) => p.path === project.path) ?? project;
+    const row = this.db.prepare('SELECT * FROM projects WHERE path = ?').get(project.path) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapProjectRow(row) : project;
   }
 
   deleteProject(id: string): void {
-    this.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare('DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE project_id = ?)')
+        .run(id);
+      this.db.prepare('DELETE FROM tasks WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM conversations WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM project_notes WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM automations WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   // --- Conversations ---
-  listConversations(projectId?: string): ConversationRecord[] {
-    const rows = (
-      projectId
-        ? this.db
-            .prepare('SELECT * FROM conversations WHERE project_id = ? ORDER BY updated_at DESC')
-            .all(projectId)
-        : this.db.prepare('SELECT * FROM conversations ORDER BY updated_at DESC').all()
-    ) as Array<Record<string, unknown>>;
-
-    return rows.map((r) => ({
+  private mapConversationRow(r: Record<string, unknown>): ConversationRecord {
+    return {
       id: String(r.id),
       projectId: String(r.project_id),
       title: String(r.title),
@@ -326,11 +367,26 @@ export class XCodeStore {
       approvalMode: String(r.approval_mode) as ConversationRecord['approvalMode'],
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at)
-    }));
+    };
+  }
+
+  listConversations(projectId?: string): ConversationRecord[] {
+    const rows = (
+      projectId
+        ? this.db
+            .prepare('SELECT * FROM conversations WHERE project_id = ? ORDER BY updated_at DESC')
+            .all(projectId)
+        : this.db.prepare('SELECT * FROM conversations ORDER BY updated_at DESC').all()
+    ) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => this.mapConversationRow(r));
   }
 
   getConversation(id: string): ConversationRecord | undefined {
-    return this.listConversations().find((c) => c.id === id);
+    const row = this.db.prepare('SELECT * FROM conversations WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapConversationRow(row) : undefined;
   }
 
   saveConversation(conv: ConversationRecord): void {
@@ -362,9 +418,16 @@ export class XCodeStore {
   }
 
   deleteConversation(id: string): void {
-    this.db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id);
-    this.db.prepare('DELETE FROM tasks WHERE conversation_id = ?').run(id);
-    this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id);
+      this.db.prepare('DELETE FROM tasks WHERE conversation_id = ?').run(id);
+      this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   // --- Messages ---
@@ -453,6 +516,22 @@ export class XCodeStore {
     return rows.map((r) => this.mapTaskRow(r));
   }
 
+  listTasksByBatch(batchId: string): TaskRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM tasks WHERE batch_id = ? ORDER BY created_at ASC')
+      .all(batchId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapTaskRow(r));
+  }
+
+  countTasksByAgent(): Record<string, number> {
+    const rows = this.db
+      .prepare('SELECT agent_id, COUNT(*) AS cnt FROM tasks GROUP BY agent_id')
+      .all() as Array<{ agent_id: string; cnt: number }>;
+    const counts: Record<string, number> = {};
+    for (const r of rows) counts[String(r.agent_id)] = Number(r.cnt);
+    return counts;
+  }
+
   getTask(id: string): TaskRecord | undefined {
     const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as
       | Record<string, unknown>
@@ -469,6 +548,10 @@ export class XCodeStore {
           verify_passed, verify_output, peer_review, output_text, error, started_at, finished_at, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
+          agent_id = excluded.agent_id,
+          agent_name = excluded.agent_name,
+          model = excluded.model,
+          protocol = excluded.protocol,
           status = excluded.status,
           worktree_path = excluded.worktree_path,
           branch_name = excluded.branch_name,

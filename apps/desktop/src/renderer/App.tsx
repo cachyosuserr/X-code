@@ -12,25 +12,26 @@ import {
   Wand2,
   XCircle
 } from 'lucide-react';
-import type {
-  AgentRecord,
-  AgentStreamEvent,
-  AgentUpdatePatch,
-  AgentUsageSnapshot,
-  AppSettings,
-  AppUpdateStatus,
-  ApprovalMode,
-  AutomationRecord,
-  ConversationRecord,
-  IsolationMode,
-  MessageRecord,
-  OrchestrationMode,
-  PermissionRequest,
-  ProjectNote,
-  ProjectRecord,
-  RateLimitEvent,
-  ReasoningEffort,
-  TaskRecord
+import {
+  APP_VERSION,
+  type AgentRecord,
+  type AgentStreamEvent,
+  type AgentUpdatePatch,
+  type AgentUsageSnapshot,
+  type AppSettings,
+  type AppUpdateStatus,
+  type ApprovalMode,
+  type AutomationRecord,
+  type ConversationRecord,
+  type IsolationMode,
+  type MessageRecord,
+  type OrchestrationMode,
+  type PermissionRequest,
+  type ProjectNote,
+  type ProjectRecord,
+  type RateLimitEvent,
+  type ReasoningEffort,
+  type TaskRecord
 } from '@x-code/shared';
 import { AgentsView } from './components/AgentsView';
 import { AutomationsView } from './components/AutomationsView';
@@ -43,6 +44,19 @@ import { SettingsView } from './components/SettingsView';
 import { Sidebar, type ActiveNavView } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 
+function parseMessageMeta(metaJson?: string): {
+  taskId?: string;
+  filesChanged?: string[];
+  status?: string;
+} | null {
+  if (!metaJson) return null;
+  try {
+    return JSON.parse(metaJson) as { taskId?: string; filesChanged?: string[]; status?: string };
+  } catch {
+    return null;
+  }
+}
+
 export const App: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -51,7 +65,7 @@ export const App: React.FC = () => {
   const activeView = navHistory[navIndex] ?? 'chat';
 
   const [username, setUsername] = useState('User');
-  const [version, setVersion] = useState('2.0.0');
+  const [version, setVersion] = useState(APP_VERSION);
   const [bwrapAvailable, setBwrapAvailable] = useState(false);
   const [isPackaged, setIsPackaged] = useState(false);
 
@@ -89,10 +103,16 @@ export const App: React.FC = () => {
   const [nowTick, setNowTick] = useState(Date.now());
   const [isSending, setIsSending] = useState(false);
   const [permissionRequests, setPermissionRequests] = useState<PermissionRequest[]>([]);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const activeConversationIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeConversationIdRef.current = activeConversationId;
+  }, [activeConversationId]);
 
   const navigateTo = useCallback(
     (view: ActiveNavView) => {
@@ -178,6 +198,7 @@ export const App: React.FC = () => {
 
   // Load messages & tasks when conversation changes
   useEffect(() => {
+    setStreamingByTask({});
     if (!activeConversationId) {
       setMessages([]);
       setTasks([]);
@@ -222,6 +243,7 @@ export const App: React.FC = () => {
       } else if (evt.type === 'install_log' && evt.text) {
         setInstallLogs((prev) => [...prev.slice(-250), evt.text!]);
       } else if (evt.type === 'chunk' && evt.taskId && evt.text) {
+        if (evt.conversationId && evt.conversationId !== activeConversationIdRef.current) return;
         setStreamingByTask((prev) => ({
           ...prev,
           [evt.taskId!]: (prev[evt.taskId!] ?? '') + evt.text!
@@ -237,6 +259,7 @@ export const App: React.FC = () => {
         ]);
       } else if (evt.type === 'task_updated' && evt.payload) {
         const updated = evt.payload as TaskRecord;
+        if (updated.conversationId !== activeConversationIdRef.current) return;
         setTasks((prev) => {
           const exists = prev.some((t) => t.id === updated.id);
           return exists ? prev.map((t) => (t.id === updated.id ? updated : t)) : [updated, ...prev];
@@ -254,6 +277,7 @@ export const App: React.FC = () => {
         }
       } else if (evt.type === 'message_added' && evt.payload) {
         const msg = evt.payload as MessageRecord;
+        if (msg.conversationId !== activeConversationIdRef.current) return;
         setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
       }
     });
@@ -344,6 +368,7 @@ export const App: React.FC = () => {
         approvalMode
       });
       convId = conv.id;
+      activeConversationIdRef.current = conv.id;
       setActiveConversationId(conv.id);
       const convs = await window.xcodeApi.listConversations(projId);
       setConversations(convs);
@@ -396,6 +421,19 @@ export const App: React.FC = () => {
   const handleToggleAgent = async (agentId: string, enabled: boolean) => {
     const updated = await window.xcodeApi.toggleAgent(agentId, enabled);
     setAgents(updated);
+  };
+
+  const handleApproveTask = async (taskId: string) => {
+    setActionError(null);
+    const res = await window.xcodeApi.approveTask(taskId);
+    if (!res.ok) {
+      setActionError(res.error ?? 'Yama birleştirilemedi.');
+      setSelectedTaskId(taskId);
+      setInspectorOpen(true);
+    }
+    if (activeConversationId) {
+      setTasks(await window.xcodeApi.listTasks({ conversationId: activeConversationId }));
+    }
   };
 
   // Group Arena/Broadcast tasks by batchId for side-by-side comparison cards
@@ -469,6 +507,20 @@ export const App: React.FC = () => {
 
         {/* Main Workspace Canvas */}
         <main className="flex-1 flex flex-col overflow-hidden relative bg-[#0d0d0f]">
+          {actionError && (
+            <div className="mx-6 mt-3 flex items-center justify-between gap-3 rounded-xl bg-red-500/12 border border-red-500/35 px-3.5 py-2 text-[12px] text-red-200 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                <span className="truncate">{actionError}</span>
+              </div>
+              <button
+                onClick={() => setActionError(null)}
+                className="px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 text-red-100 text-[11px] shrink-0"
+              >
+                Kapat
+              </button>
+            </div>
+          )}
           {activeView === 'agents' && (
             <AgentsView
               agents={agents}
@@ -593,6 +645,7 @@ export const App: React.FC = () => {
                           onClick={() => {
                             setChiefAgentId(a.id);
                             setChiefModel(a.selectedModel);
+                            setChiefEffort(a.selectedEffort ?? 'default');
                           }}
                           title={isChief ? 'Aktif Orkestra Şefi' : 'Şef olarak seç'}
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] border transition-colors ${
@@ -699,13 +752,7 @@ export const App: React.FC = () => {
                         );
                       }
 
-                      const meta = msg.metaJson
-                        ? (JSON.parse(msg.metaJson) as {
-                            taskId?: string;
-                            filesChanged?: string[];
-                            status?: string;
-                          })
-                        : null;
+                      const meta = parseMessageMeta(msg.metaJson);
                       const linkedTask = meta?.taskId ? tasks.find((t) => t.id === meta.taskId) : undefined;
 
                       return (
@@ -750,12 +797,7 @@ export const App: React.FC = () => {
                           {linkedTask && linkedTask.status === 'awaiting_approval' && (
                             <div className="pt-2 border-t border-white/[0.05] flex items-center gap-2">
                               <button
-                                onClick={async () => {
-                                  await window.xcodeApi.approveTask(linkedTask.id);
-                                  if (activeConversationId) {
-                                    setTasks(await window.xcodeApi.listTasks({ conversationId: activeConversationId }));
-                                  }
-                                }}
+                                onClick={() => void handleApproveTask(linkedTask.id)}
                                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-[12px] font-medium"
                               >
                                 <GitMerge className="w-3.5 h-3.5" />
@@ -856,14 +898,7 @@ export const App: React.FC = () => {
                                   </button>
                                   {t.status === 'awaiting_approval' && (
                                     <button
-                                      onClick={async () => {
-                                        await window.xcodeApi.approveTask(t.id);
-                                        if (activeConversationId) {
-                                          setTasks(
-                                            await window.xcodeApi.listTasks({ conversationId: activeConversationId })
-                                          );
-                                        }
-                                      }}
+                                      onClick={() => void handleApproveTask(t.id)}
                                       className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-[11px] text-white font-medium"
                                     >
                                       Kazananı Uygula
@@ -972,12 +1007,7 @@ export const App: React.FC = () => {
               setTerminalRunning(false);
             }}
             onClearTerminal={() => setTerminalOutput('')}
-            onApprove={async (taskId) => {
-              await window.xcodeApi.approveTask(taskId);
-              if (activeConversationId) {
-                setTasks(await window.xcodeApi.listTasks({ conversationId: activeConversationId }));
-              }
-            }}
+            onApprove={handleApproveTask}
             onReject={async (taskId) => {
               await window.xcodeApi.rejectTask(taskId);
               if (activeConversationId) {

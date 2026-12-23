@@ -205,9 +205,16 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                   {/* Enable / Disable Toggle */}
                   {isInstalled && (
                     <button
+                      disabled={agent.availableProtocols.length === 0}
                       onClick={() => void onToggle(agent.id, !agent.enabled)}
-                      title={agent.enabled ? 'Ajanı Devre Dışı Bırak' : 'Ajanı Etkinleştir'}
-                      className={`relative w-10 h-5 rounded-full transition-colors shrink-0 ${
+                      title={
+                        agent.availableProtocols.length === 0
+                          ? 'Bu ajan başsız (headless) görev kabul etmediği için etkinleştirilemez'
+                          : agent.enabled
+                            ? 'Ajanı Devre Dışı Bırak'
+                            : 'Ajanı Etkinleştir'
+                      }
+                      className={`relative w-10 h-5 rounded-full transition-colors shrink-0 disabled:opacity-35 disabled:cursor-not-allowed ${
                         agent.enabled ? 'bg-[#258cf4]' : 'bg-zinc-700'
                       }`}
                     >

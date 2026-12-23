@@ -204,12 +204,16 @@ export const Composer: React.FC<ComposerProps> = ({
     };
   }, [focusedAgent, modelSearch]);
 
+  const focusedEffort: ReasoningEffort =
+    focusedAgent?.id === chiefAgentId ? chiefEffort : focusedAgent?.selectedEffort ?? 'default';
+
   const activeEfforts: ReasoningEffort[] = useMemo(() => {
-    const selectedOpt = focusedAgent?.modelOptions?.find((m) => m.id === chiefModel);
+    const targetModel = focusedAgent?.id === chiefAgentId ? chiefModel : focusedAgent?.selectedModel;
+    const selectedOpt = focusedAgent?.modelOptions?.find((m) => m.id === targetModel);
     if (selectedOpt?.efforts && selectedOpt.efforts.length > 0) return selectedOpt.efforts;
     if (focusedAgent?.supportsEffort) return ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
     return [];
-  }, [focusedAgent, chiefModel]);
+  }, [focusedAgent, chiefAgentId, chiefModel]);
 
   const mentionMatches = useMemo(() => {
     if (mentionQuery === null) return { agents: [], files: [] };
@@ -683,7 +687,7 @@ export const Composer: React.FC<ComposerProps> = ({
                                   key={opt.id}
                                   onClick={() => {
                                     if (!focusedAgent) return;
-                                    onSelectChief(focusedAgent.id, opt.id, chiefEffort);
+                                    onSelectChief(focusedAgent.id, opt.id, focusedEffort);
                                     setOpenMenu(null);
                                   }}
                                   className={`w-full text-left px-2.5 py-2 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
@@ -746,7 +750,7 @@ export const Composer: React.FC<ComposerProps> = ({
                                   )
                                 }
                                 className={`px-2 py-0.5 rounded-md text-[10.5px] capitalize border transition-colors ${
-                                  chiefEffort === eff
+                                  focusedEffort === eff
                                     ? 'bg-[#258cf4]/25 border-[#258cf4]/50 text-sky-200 font-medium'
                                     : 'border-white/[0.07] text-zinc-400 hover:text-zinc-200'
                                 }`}
@@ -765,7 +769,7 @@ export const Composer: React.FC<ComposerProps> = ({
                             onChange={(e) => setCustomModelInput(e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' && customModelInput.trim()) {
-                                onSelectChief(focusedAgent.id, customModelInput.trim(), chiefEffort);
+                                onSelectChief(focusedAgent.id, customModelInput.trim(), focusedEffort);
                                 setCustomModelInput('');
                                 setOpenMenu(null);
                               }
@@ -777,7 +781,7 @@ export const Composer: React.FC<ComposerProps> = ({
                             disabled={!customModelInput.trim()}
                             onClick={() => {
                               if (!customModelInput.trim()) return;
-                              onSelectChief(focusedAgent.id, customModelInput.trim(), chiefEffort);
+                              onSelectChief(focusedAgent.id, customModelInput.trim(), focusedEffort);
                               setCustomModelInput('');
                               setOpenMenu(null);
                             }}

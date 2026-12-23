@@ -2,13 +2,14 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
-import { getCatalogEntry } from '@x-code/shared';
+import { APP_VERSION, getCatalogEntry } from '@x-code/shared';
 import {
   isRateLimitedRun,
   type AcpPermissionRequest,
   type ProtocolExecutionRequest,
   type ProtocolExecutionResult
 } from './types.js';
+import { killProcessTree } from './process.js';
 
 interface JsonRpcMessage {
   jsonrpc: '2.0';
@@ -55,8 +56,7 @@ export async function resolveInsideCwd(cwd: string, targetPath: string, deniedPa
   return resolved;
 }
 
-function parsePermissionRequest(params: Record<string, unknown> = {}): AcpPermissionRequest {
-  const call = (params.toolCall ?? {}) as Record<string, unknown>;
+function parsePermissionRequest(call: Record<string, unknown>): AcpPermissionRequest {
   const input = (call.rawInput ?? {}) as Record<string, unknown>;
   const command = Array.isArray(input.command) ? input.command.join(' ') : input.command;
   const detail =
@@ -141,7 +141,8 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
   const child: ChildProcessWithoutNullStreams = spawn(spawnSpec.command, spawnSpec.args, {
     cwd: req.cwd,
     env: { ...process.env, ...(spawnSpec.env ?? {}) },
-    stdio: ['pipe', 'pipe', 'pipe']
+    stdio: ['pipe', 'pipe', 'pipe'],
+    detached: true
   });
 
   let nextId = 1;
@@ -208,10 +209,7 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
     } catch {
       // ignore
     }
-    child.kill('SIGTERM');
-    setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    }, 2000).unref();
+    killProcessTree(child);
   };
 
   const onAbort = () => {
@@ -228,6 +226,18 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
     stderr += chunk.toString('utf8');
   });
 
+  // Permission requests may carry only the fields that changed since the tool call was announced
+  const toolCalls = new Map<string, Record<string, unknown>>();
+  const mergeToolCall = (raw: unknown): Record<string, unknown> => {
+    const update = Object.fromEntries(
+      Object.entries((raw ?? {}) as Record<string, unknown>).filter(([, value]) => value !== undefined && value !== null)
+    );
+    const id = String(update.toolCallId ?? '');
+    const merged = { ...toolCalls.get(id), ...update };
+    if (id) toolCalls.set(id, merged);
+    return merged;
+  };
+
   const handleServerRequest = async (msg: JsonRpcMessage) => {
     if (msg.id === undefined || !msg.method) return;
     try {
@@ -240,7 +250,7 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
         let allowed = false;
         try {
           allowed = req.onPermission
-            ? await req.onPermission(parsePermissionRequest(msg.params))
+            ? await req.onPermission(parsePermissionRequest(mergeToolCall(msg.params?.toolCall)))
             : req.approvalMode === 'turbo';
         } finally {
           awaitingPermissions -= 1;
@@ -328,7 +338,8 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
       }
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
       workStarted = true;
-      const title = String(update.title ?? update.name ?? update.toolCallId ?? 'tool');
+      const call = mergeToolCall(update);
+      const title = String(call.title ?? call.name ?? call.toolCallId ?? 'tool');
       const status = typeof update.status === 'string' ? update.status : undefined;
       req.onToolCall?.(title, status);
     } else if (kind === 'plan') {
@@ -355,7 +366,9 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
         pending.delete(numId);
         clearTimeout(entry.timer);
         if (parsed.error) {
-          entry.reject(new Error(`ACP error ${parsed.error.code}: ${parsed.error.message}`));
+          const { code, message, data } = parsed.error;
+          const detail = data === undefined ? '' : ` — ${typeof data === 'string' ? data : JSON.stringify(data)}`;
+          entry.reject(new Error(`ACP error ${code}: ${message}${detail.slice(0, 600)}`));
         } else {
           entry.resolve(parsed.result ?? {});
         }
@@ -374,7 +387,8 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
   });
 
   const exitPromise = new Promise<number | null>((resolve) => {
-    child.once('close', (code) => {
+    // Not 'close': helper processes can hold the pipes open after the agent is gone
+    child.once('exit', (code) => {
       closed = true;
       if (idleTimer) clearTimeout(idleTimer);
       rejectPending(`ACP process exited (code ${code ?? 'null'}): ${stderr.trim().slice(-400)}`);
@@ -436,7 +450,7 @@ export async function runAcpSession(req: ProtocolExecutionRequest): Promise<Prot
           fs: { readTextFile: true, writeTextFile: req.approvalMode !== 'plan' },
           terminal: false
         },
-        clientInfo: { name: 'x-code', version: '2.0.0' }
+        clientInfo: { name: 'x-code', version: APP_VERSION }
       },
       25_000
     );

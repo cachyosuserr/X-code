@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { killProcessTree } from '@x-code/protocols';
 
 export class TerminalRunner {
   private active: ChildProcess | null = null;
@@ -16,7 +17,8 @@ export class TerminalRunner {
     const child = spawn('bash', ['-lc', trimmed], {
       cwd,
       env: { ...process.env, NO_COLOR: '1' },
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true
     });
     this.active = child;
 
@@ -26,11 +28,11 @@ export class TerminalRunner {
     child.stdout.on('data', (buf: Buffer) => this.onOutput(clean(buf)));
     child.stderr.on('data', (buf: Buffer) => this.onOutput(clean(buf)));
     child.once('error', (err) => {
-      this.active = null;
+      if (this.active === child) this.active = null;
       this.onOutput(`\n[Hata] ${err.message}\n`, true);
     });
     child.once('close', (code) => {
-      this.active = null;
+      if (this.active === child) this.active = null;
       this.onOutput(`\n[Tamamlandı · çıkış kodu: ${code ?? 0}]\n`, true);
     });
 
@@ -39,8 +41,9 @@ export class TerminalRunner {
 
   stop(): void {
     if (!this.active) return;
-    this.active.kill('SIGTERM');
+    const child = this.active;
     this.active = null;
+    killProcessTree(child);
     this.onOutput('\n[Durduruldu]\n', true);
   }
 }

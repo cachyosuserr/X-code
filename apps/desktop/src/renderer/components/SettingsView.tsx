@@ -8,7 +8,7 @@ import {
   ShieldCheck,
   Terminal
 } from 'lucide-react';
-import type { AppSettings, AppUpdateStatus } from '@x-code/shared';
+import { APP_VERSION, type AppSettings, type AppUpdateStatus } from '@x-code/shared';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -50,7 +50,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </h2>
             <p className="text-[12px] text-zinc-400 mt-0.5">
               Depo: <span className="font-mono text-zinc-300">cachyosuserr/X-code</span> · Mevcut sürüm:{' '}
-              <span className="font-mono text-white">v{updateStatus?.currentVersion ?? '2.0.0'}</span>
+              <span className="font-mono text-white">v{updateStatus?.currentVersion ?? APP_VERSION}</span>
             </p>
           </div>
 
@@ -125,7 +125,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           ) : (
             <span className="flex items-center gap-2 text-zinc-300">
               <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-              <span>X-code güncel (v{updateStatus?.currentVersion ?? '2.0.0'}).</span>
+              <span>X-code güncel (v{updateStatus?.currentVersion ?? APP_VERSION}).</span>
             </span>
           )}
         </div>

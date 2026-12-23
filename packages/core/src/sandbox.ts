@@ -21,7 +21,16 @@ const DEFAULT_SENSITIVE_PATTERNS = [
 
 const SKIPPED_DIRS = new Set(['.git', '.x-code', 'node_modules']);
 
-const SECRET_HOME_DIRS = ['.ssh', '.gnupg', '.aws', '.kube'];
+const SECRET_HOME_DIRS = ['.ssh', '.gnupg', '.aws', '.kube', '.config/gh'];
+
+const SECRET_HOME_FILES = [
+  '.netrc',
+  '.npmrc',
+  '.docker/config.json',
+  '.local/share/x-code/x-code.sqlite',
+  '.local/share/x-code/x-code.sqlite-wal',
+  '.local/share/x-code/x-code.sqlite-shm'
+];
 
 // Paths (relative to $HOME) each agent needs to write for auth refresh, sessions and caches
 const AGENT_STATE_PATHS: Record<string, string[]> = {
@@ -29,7 +38,14 @@ const AGENT_STATE_PATHS: Record<string, string[]> = {
   codex: ['.codex'],
   devin: ['.config/devin', '.local/share/devin', '.local/state/devin', '.cache/devin'],
   opencode: ['.config/opencode', '.local/share/opencode', '.local/state/opencode', '.cache/opencode'],
-  kilo: ['.config/kilo', '.local/share/kilo', '.local/state/kilo', '.cache/kilo'],
+  kilo: [
+    '.config/kilo',
+    '.local/share/kilo',
+    '.local/share/kilo-uts',
+    '.local/state/kilo',
+    '.local/state/kilo-sandbox-policy',
+    '.cache/kilo'
+  ],
   claude: ['.claude', '.claude.json', '.local/share/claude', '.local/state/claude', '.cache/claude'],
   freebuff: ['.config/manicode', '.config/freebuff', '.config/codebuff'],
   gemini: ['.gemini'],
@@ -129,6 +145,7 @@ export interface BwrapOptions {
   sensitiveFiles?: string[];
   agentId?: string;
   homeDir?: string;
+  appDir?: string;
   command: string;
   args: string[];
 }
@@ -153,15 +170,31 @@ export function buildBwrapSpawn(opts: BwrapOptions): SpawnSpec {
     '/tmp'
   ];
 
+  // AppImage mounts itself under /tmp/.mount_*; re-bind it read-only so the bundled MCP bridge stays runnable
+  const appDir = opts.appDir ?? process.env.APPDIR;
+  if (appDir) {
+    const realAppDir = realpathOrNull(appDir);
+    if (realAppDir && (realAppDir === '/tmp' || realAppDir.startsWith('/tmp/'))) {
+      bwrapArgs.push('--ro-bind', realAppDir, realAppDir);
+    }
+  }
+
   // Allow agent CLI auth/config caches that are needed for operation while keeping project isolated
   for (const target of existingInHome(AGENT_STATE_PATHS[opts.agentId ?? ''] ?? [])) {
     bwrapArgs.push('--bind', target, target);
   }
 
-  // Mask highly sensitive credential directories inside $HOME.
+  // Mask highly sensitive credential directories & files inside $HOME.
   // Missing ones are skipped: bwrap cannot create mount points on the read-only root.
   for (const target of existingInHome(SECRET_HOME_DIRS)) {
-    bwrapArgs.push('--tmpfs', target);
+    if (fs.statSync(target, { throwIfNoEntry: false })?.isDirectory()) {
+      bwrapArgs.push('--tmpfs', target);
+    }
+  }
+  for (const target of existingInHome(SECRET_HOME_FILES)) {
+    if (fs.statSync(target, { throwIfNoEntry: false })?.isFile()) {
+      bwrapArgs.push('--ro-bind', '/dev/null', target);
+    }
   }
 
   bwrapArgs.push(opts.readOnly ? '--ro-bind' : '--bind', opts.workdir, opts.workdir);

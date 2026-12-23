@@ -37,11 +37,10 @@ interface InspectorDrawerProps {
   onClose: () => void;
 }
 
-const QUICK_COMMANDS = [
+const BASE_QUICK_COMMANDS = [
   { label: 'git status', cmd: 'git status -sb' },
   { label: 'x-code discover', cmd: 'x-code discover' },
   { label: 'npm test', cmd: 'npm test' },
-  { label: 'codex doctor', cmd: '/usr/lib/chatgpt/resources/codex doctor' },
   { label: 'devin auth', cmd: 'devin auth status' },
   { label: 'kilo auth', cmd: 'kilo auth list' }
 ];
@@ -78,6 +77,15 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
 
   const selected = tasks.find((t) => t.id === selectedTaskId) ?? tasks[0] ?? null;
   const enabledAgents = agents.filter((a) => a.enabled && a.status === 'installed');
+  const effectiveReviewerId = enabledAgents.some((a) => a.id === reviewerId)
+    ? reviewerId
+    : enabledAgents[0]?.id ?? '';
+  const codexBin = agents.find((a) => a.id === 'codex')?.binaryPath;
+  const quickCommands = [
+    ...BASE_QUICK_COMMANDS.slice(0, 3),
+    { label: 'codex doctor', cmd: `${codexBin ? `"${codexBin}"` : 'codex'} doctor` },
+    ...BASE_QUICK_COMMANDS.slice(3)
+  ];
 
   const renderDiff = (diff: string) => {
     const lines = diff.split('\n');
@@ -222,7 +230,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       ) : tab === 'terminal' ? (
         <div className="flex-1 flex flex-col overflow-hidden p-3 space-y-2.5">
           <div className="flex flex-wrap gap-1.5">
-            {QUICK_COMMANDS.map((q) => (
+            {quickCommands.map((q) => (
               <button
                 key={q.label}
                 onClick={() => void onRunTerminal(q.cmd)}
@@ -349,6 +357,13 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
 
                 <div className="text-zinc-400 text-[11.5px] line-clamp-2">{selected.prompt}</div>
 
+                {selected.error && (
+                  <div className="rounded-lg bg-red-500/12 border border-red-500/30 px-2.5 py-1.5 text-[11px] text-red-200 flex items-start gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
+                    <span className="break-words">{selected.error}</span>
+                  </div>
+                )}
+
                 {selected.riskReasons.length > 0 && (
                   <div className="rounded-lg bg-amber-500/10 border border-amber-500/20 px-2.5 py-1.5 text-[11px] text-amber-200 space-y-0.5">
                     {selected.riskReasons.map((r, idx) => (
@@ -424,7 +439,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                   </div>
                   <div className="flex gap-1.5">
                     <select
-                      value={reviewerId}
+                      value={effectiveReviewerId}
                       onChange={(e) => setReviewerId(e.target.value)}
                       className="flex-1 bg-[#0e0e11] border border-white/[0.08] rounded-lg px-2 py-1 text-[11.5px] text-zinc-200"
                     >
@@ -436,14 +451,15 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     </select>
                     <button
                       onClick={async () => {
+                        if (!effectiveReviewerId) return;
                         setBusyAction('review');
                         try {
-                          await onReview(selected.id, reviewerId);
+                          await onReview(selected.id, effectiveReviewerId);
                         } finally {
                           setBusyAction(null);
                         }
                       }}
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || !effectiveReviewerId}
                       className="px-2.5 py-1 rounded-lg bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/35 text-purple-200 text-[11.5px]"
                     >
                       {busyAction === 'review' ? 'İnceleniyor...' : 'İncelet'}

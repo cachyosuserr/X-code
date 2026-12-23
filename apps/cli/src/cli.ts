@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startStdioMcpServer } from '@x-code/protocols';
+import { connectMcpBridge, startStdioMcpServer } from '@x-code/protocols';
 import { XCodeEngine } from '@x-code/core';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -40,6 +40,13 @@ async function main(): Promise<void> {
       stdio: 'ignore'
     });
     child.unref();
+    return;
+  }
+
+  const connectIdx = args.indexOf('--connect');
+  if (cmd === 'mcp' && connectIdx !== -1) {
+    await startStdioMcpServer(connectMcpBridge(args[connectIdx + 1]));
+    process.stdin.once('end', () => process.exit(0));
     return;
   }
 

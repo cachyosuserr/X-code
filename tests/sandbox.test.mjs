@@ -49,7 +49,16 @@ test('Sandbox starts without optional home dirs, isolates writes, and hides secr
   const root = await tempDir(t, path.resolve('node_modules'));
   const home = path.join(root, 'home');
   const work = path.join(root, 'work');
-  await writeFiles(home, { '.codex/auth.json': 'ok', '.ssh/id': 'SSHKEY', 'other.txt': 'ok' });
+  await writeFiles(home, {
+    '.codex/auth.json': 'ok',
+    '.ssh/id': 'SSHKEY',
+    '.netrc': 'NETRC_SECRET',
+    '.npmrc': 'NPM_TOKEN',
+    '.config/gh/hosts.yml': 'GH_TOKEN',
+    '.local/share/x-code/x-code.sqlite': 'SQLITE_DATA',
+    '.local/share/x-code/run/bridge.txt': 'BRIDGE_OK',
+    'other.txt': 'ok'
+  });
   await writeFiles(work, { '.env': 'TOKEN', 'private/key': 'PRIVATE' });
 
   const run = (script, extra = {}) => {
@@ -69,8 +78,20 @@ test('Sandbox starts without optional home dirs, isolates writes, and hides secr
   assert.equal(await fs.readFile(path.join(work, 'out.txt'), 'utf8'), 'hi\n');
   assert.equal(await fs.readFile(path.join(home, '.codex/session'), 'utf8'), 'new\n');
 
-  const { stdout } = await run(`cat .env; ls private "${home}/.ssh"`);
-  assert.doesNotMatch(stdout, /TOKEN|key|\bid\b/);
+  const { stdout } = await run(
+    `cat .env "${home}/.netrc" "${home}/.npmrc" "${home}/.local/share/x-code/x-code.sqlite"; ls private "${home}/.ssh" "${home}/.config/gh"`
+  );
+  assert.doesNotMatch(stdout, /TOKEN|NETRC_SECRET|SQLITE_DATA|hosts\.yml|key|\bid\b/);
+
+  const bridge = await run(`cat "${home}/.local/share/x-code/run/bridge.txt"`);
+  assert.equal(bridge.stdout, 'BRIDGE_OK');
+
+  // AppImage mounts under /tmp/.mount_* must stay read-only readable inside bwrap
+  const appDir = await tempDir(t, os.tmpdir());
+  await writeFiles(appDir, { 'resources/app.asar.unpacked/dist/main/mcp-bridge.cjs': 'BRIDGE_BUNDLE' });
+  const appRead = await run(`cat "${appDir}/resources/app.asar.unpacked/dist/main/mcp-bridge.cjs"`, { appDir });
+  assert.equal(appRead.stdout, 'BRIDGE_BUNDLE');
+  await assert.rejects(run(`echo bad > "${appDir}/ro.txt"`, { appDir }));
 
   await assert.rejects(run(`echo bad > "${home}/other.txt"`));
   await assert.rejects(run(`echo bad > "${home}/.codex/x"`, { agentId: 'claude' }));

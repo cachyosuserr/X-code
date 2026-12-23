@@ -1,6 +1,6 @@
 {
   "name": "@x-code/protocols",
-  "version": "2.0.0",
+  "version": "2.3.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -16,7 +16,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
-    "@x-code/shared": "2.0.0",
+    "@x-code/shared": "2.3.0",
     "zod": "^3.24.2"
   }
 }

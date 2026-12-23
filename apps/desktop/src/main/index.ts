@@ -4,14 +4,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron';
 import { AutomationScheduler, isBwrapAvailable, summarizeAutomationRun, XCodeEngine } from '@x-code/core';
-import type {
-  AgentStreamEvent,
-  AgentUpdatePatch,
-  AppSettings,
-  AutomationRecord,
-  PermissionDecision,
-  PermissionRequest,
-  SendPromptRequest
+import {
+  APP_VERSION,
+  type AgentStreamEvent,
+  type AgentUpdatePatch,
+  type AppSettings,
+  type AutomationRecord,
+  type PermissionDecision,
+  type PermissionRequest,
+  type SendPromptRequest
 } from '@x-code/shared';
 import type { InstallTarget } from '@x-code/agents';
 import { TerminalRunner } from './terminal.js';
@@ -50,7 +51,7 @@ function createWindow(): void {
       preload: resolvePreloadPath(),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   });
 
@@ -118,7 +119,7 @@ function registerIpcHandlers(): void {
     username: os.userInfo().username || 'User',
     hostname: os.hostname(),
     platform: process.platform,
-    version: app.getVersion() || '2.0.0',
+    version: app.getVersion() || APP_VERSION,
     bwrapAvailable: await isBwrapAvailable(),
     isPackaged: app.isPackaged
   }));
@@ -254,8 +255,8 @@ app.whenReady().then(async () => {
   engine.interactivePermissions = true;
   await engine.init();
 
-  // Seed current working project if user has none yet
-  if (engine.listProjects().length === 0) {
+  // Seed current working project in unpackaged dev mode if user has none yet
+  if (!app.isPackaged && engine.listProjects().length === 0) {
     const defaultProj = path.resolve(__dirname, '../../../..');
     if (fs.existsSync(defaultProj)) {
       await engine.addProject(defaultProj);

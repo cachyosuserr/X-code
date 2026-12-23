@@ -14,8 +14,11 @@ export interface PermissionContext {
 }
 
 // Only side effects confined to worktrees; merge_task and toggle_worker always need the user
-const ORCHESTRATOR_TOOL =
-  /^(?:mcp__)?x-code-orchestrator(?:__|[_./: ])(?:list_workers|delegate_task|broadcast_task|get_task_status|inspect_task|review_task|revise_task|save_note|list_notes)$/;
+const SAFE_TOOLS =
+  '(?:list_workers|delegate_task|broadcast_task|get_task_status|inspect_task|review_task|revise_task|save_note|list_notes)';
+const ORCHESTRATOR_TOOL = new RegExp(
+  `^(?:(?:mcp__)?x-code-orchestrator(?:__|[_./: ])${SAFE_TOOLS}|Calling ${SAFE_TOOLS} from x-code-orchestrator)$`
+);
 
 export async function decidePermission(
   request: AcpPermissionRequest,
